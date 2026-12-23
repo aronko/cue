@@ -1,0 +1,3 @@
+vosk==0.3.44
+websockets==17.4
+segno==1.6.6

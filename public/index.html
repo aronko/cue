@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0c0e">
+<meta name="robots" content="noindex">
+<title>Cue • Voice prompter</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0c0e;color:#f6f6f7;font:16px system-ui,sans-serif;overflow:hidden;--mint:#8cf3ca;--edge:max(16px,env(safe-area-inset-left),env(safe-area-inset-right),3vw)}
+main{height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) var(--edge) env(safe-area-inset-bottom)}
+header,footer,.row,button,strong{display:flex;align-items:center;gap:10px}
+header,footer{padding:16px 0}
+header{border-bottom:1px solid #27292d}
+strong{font-size:24px;letter-spacing:-1px;margin-right:auto}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8}
+strong svg{color:var(--mint);width:30px;height:30px;stroke-width:2.6}
+button{background:#202226;color:inherit;font:600 15px system-ui;border:0;border-radius:13px;min-width:45px;min-height:46px;padding:0 16px;justify-content:center;cursor:pointer;touch-action:manipulation}
+button:active{opacity:.7}
+.primary,[aria-pressed=true]{background:var(--mint);color:#08251a}
+.icon{padding:0 11px}
+#stage{position:relative;flex:1;overflow:hidden;touch-action:none;user-select:none}
+#copy{position:absolute;top:36%;left:6%;width:88%;font:600 52px/1.36 -apple-system,BlinkMacSystemFont,Arial,sans-serif;letter-spacing:-.025em;overflow-wrap:anywhere;color:#dadce1;transition:transform .125s ease-out}
+#copy span{cursor:pointer}
+#copy .past{color:#c3c6cc}
+#copy .current{color:white}
+#cue{position:absolute;top:36%;left:1%;border:clamp(6px,1vw,14px) solid transparent;border-left:clamp(10px,1.5vw,20px) solid var(--mint)}
+#meter{height:3px;background:#26292d}
+#bar{height:100%;background:var(--mint);transition:width .125s}
+#signal{flex:1;min-width:0}
+#signal div{display:flex;align-items:center;gap:9px}
+#level{width:65px;height:6px;background:#393d42;display:none;border-radius:5px;overflow:hidden}
+.on #level{display:inline-block}
+#volume{display:block;height:100%;width:0;background:var(--mint);transition:width .1s}
+#heard{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#c7cbd2;font-size:14px}
+#copy .matched.current{color:var(--mint)}
+#status{color:#afb4be;font-size:14px}
+.on #status{color:var(--mint)}
+#stop{background:#50262c;color:#ffb7bc}
+dialog{width:min(560px,94vw);color:inherit;background:#191b20;border:1px solid #383b40;border-radius:22px;padding:23px;max-height:92dvh}
+dialog::backdrop{background:#000a}
+textarea{width:100%;height:45dvh;resize:vertical;color:inherit;background:#0d0e10;border:1px solid #35373a;border-radius:12px;padding:15px;font:18px/1.5 system-ui;margin:10px 0}
+h2{margin:0;font-size:21px}
+.row{justify-content:space-between}
+p{color:#c4c7ce;line-height:1.55}b{color:var(--mint)}
+[hidden]{display:none!important}
+.focus header,.focus footer,.focus #meter{display:none}
+.focus{background:black}
+#note{position:fixed;top:8px;left:50%;transform:translateX(-50%);width:max-content;max-width:95vw;padding:10px 14px;background:#34373d;border-radius:10px;pointer-events:none}
+@media(max-width:640px),(max-height:500px){
+header,footer{padding:8px 0;gap:6px}button{min-width:40px;min-height:44px;padding:0 10px;font-size:14px;gap:5px}.icon{padding:0 8px}strong{font-size:20px;gap:4px}strong svg{width:23px}.wide{display:none}#status{font-size:12px}
+}
+@media(max-width:560px){
+footer{flex-wrap:wrap;justify-content:space-between}
+#signal{flex-basis:100%}
+footer button{font-size:13px;padding:0 6px;min-width:34px}
+}
+@media(max-width:365px){strong span,#edit svg{display:none}}
+#review{width:min(820px,94vw)}
+#review section{max-height:48dvh;overflow:auto;margin:16px 0}
+#review section div{white-space:pre-wrap;overflow-wrap:anywhere;font-size:clamp(22px,3.5vw,40px);line-height:1.3;padding:12px;border-radius:10px}
+#original{background:#43282e;color:#ffcbc9}
+#replacement{background:#14372c;color:var(--mint);margin-top:12px}
+#hint{font-size:clamp(17px,2vw,26px)}
+#halo{position:fixed;top:-32px;left:-32px;width:64px;height:64px;border:5px solid #8cf3ca;box-shadow:0 0 0 2px #071a15,inset 0 0 0 2px #071a15,0 0 18px #8cf3ca80;border-radius:50%;pointer-events:none;z-index:1000}
+#remote{height:100dvh;overflow:auto;padding:0 5vw 24px;max-width:980px;margin:auto}
+#remote header{margin-bottom:20px;flex-wrap:wrap}
+#remote footer{flex-wrap:wrap;border-top:1px solid #35373a;margin-top:20px}
+#remote textarea{height:clamp(180px,45dvh,700px)}
+#remote button:disabled{opacity:.45;cursor:default}
+#remote p,#result{font-size:14px;color:#bfc3ca}
+#linkState{color:var(--mint)}
+@media(max-width:600px){header{flex-wrap:wrap}#remoteButton{font-size:13px;padding:0 6px}}
+#qr{width:min(300px,45vh,90%);margin:auto;display:block}
+#address{overflow-wrap:anywhere;font:14px monospace}
+#connection{position:fixed;inset:0;background:#0b0c0e;color:var(--mint);display:grid;place-items:center;padding:24px;text-align:center;font-size:25px}
+@media(max-width:800px){header{flex-wrap:wrap}}
+</style>
+<main>
+<header>
+<strong><svg viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></svg><span>Cue</span></strong>
+<button id="undo" hidden>Undo</button><button id="help" class="icon" aria-label="Help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12 12 14m0 3h.01"/></svg></button>
+<button id="pair">iPad</button><button id="remoteButton" title="Open Mac script remote">Remote</button><button id="edit"><svg viewBox="0 0 24 24"><path d="M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4"/></svg>Script</button>
+<button id="start" class="primary"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Start<span class="wide">listening</span></button>
+<button id="stop" hidden>Stop mic</button>
+</header>
+<div id="stage"><div id="cue"></div><div id="copy"></div></div>
+<div id="meter"><div id="bar"></div></div>
+<footer>
+<div id="signal"><div><span id="status" role="status">Mic off</span><span id="level"><span id="volume"></span></span></div><span id="heard"></span></div>
+<button class="icon" id="reset" aria-label="Restart"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+<button class="icon" id="smaller" aria-label="Smaller text">A−</button>
+<button class="icon" id="larger" aria-label="Larger text">A+</button>
+<button id="mirror" aria-pressed="false" title="Mirror left to right">Mirror</button>
+<button id="vertical" aria-pressed="false" title="Flip top to bottom (V)" aria-keyshortcuts="V">Flip vertical</button>
+<button class="icon" id="focus" aria-label="Hide controls"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+</footer>
+</main>
+<dialog id="editor">
+<div class="row"><h2>Your script</h2><button id="clear">Clear</button></div>
+<textarea aria-label="Script" placeholder="Paste your script here…" spellcheck="false"></textarea>
+<div class="row"><button id="cancel">Cancel</button><button id="save" class="primary">Use script</button></div>
+</dialog>
+<dialog id="review" aria-labelledby="question">
+<h2 id="question"></h2>
+<section><div id="original"></div><div id="replacement"></div></section>
+<p id="hint">Say <b>“Prompter, confirm”</b> or <b>“Prompter, cancel”</b>.</p>
+<div class="row"><button id="keep" autofocus>Cancel</button><button id="apply" class="primary">Remove</button></div>
+</dialog>
+<dialog id="guide">
+<h2>Reading with Cue</h2>
+<p>Paste your English script under Script. Tap Start, allow the microphone and read naturally. For an iPad, extend your Mac display with Sidecar.</p>
+<p>Keep Remote on your Mac and send scripts with ⌘ Enter. Or press S on the prompter, paste and press ⌘ Enter.</p>
+<p>Start with <b>“Prompter”</b>, then give a direction and pause briefly. Try “scroll to the top”, “back one paragraph”, “next paragraph”, “go down three lines” or “restart this paragraph”.</p>
+<p>Try “Prompter, remove this part” for the current sentence, “Prompter, cut the previous paragraph” or “Prompter, replace this sentence with” followed by your new wording. Pause to review. Say “Prompter, confirm” or “Prompter, cancel”. Undo up to 20 voice edits with “Prompter, undo” before reloading or saving a new script.</p>
+<p>Separate paragraphs with a blank line. If there are no blank lines, each new line starts a paragraph.</p>
+<p><b>“Prompter, pause”</b> holds your place while the mic listens for <b>“Prompter, resume.”</b> Tap Stop mic to end listening.</p>
+<p>Tap any word to jump there or swipe to move by line. Mirror swaps left and right. Flip vertical (V) swaps top and bottom. Enable both to rotate 180°. Tap the corners icon to hide controls and tap the screen to bring them back.</p>
+<p>Scripts are saved in this browser. Speech recognition runs locally on your Mac. Cue does not save audio.</p>
+<button class="primary" id="close">Got it</button>
+</dialog>
+<div id="note" hidden role="alert"></div>
+<dialog id="pairing">
+<h2>Wireless iPad display</h2>
+<p id="pairStatus"></p>
+<img hidden id="qr" alt="Scan to display the script">
+<p id="address"></p>
+<p>Open in Safari. Use trusted Wi-Fi only. The script travels over unencrypted local Wi-Fi. Anyone with this link on the network can view it. Sharing keeps the Mac display awake.</p>
+<div class="row"><button id="unpair">Stop sharing</button><button id="donePair" class="primary">Done</button></div>
+</dialog>
+<div id="connection" hidden role="status"></div>
+<section id="remote" hidden>
+  <header><strong>Cue &nbsp; / &nbsp; Remote</strong><span id="linkState" role="status">Connecting…</span></header>
+  <div class="row"><label for="draft">Script</label><button id="load">Load current script</button></div>
+  <textarea id="draft" spellcheck="false" placeholder="Paste your next script here"></textarea>
+  <div class="row"><span id="result" role="status">⌘ Enter to send</span><button id="send" class="primary" disabled>Send to prompter</button></div>
+  <footer>
+    <button data-action="restart">Restart</button>
+    <button data-action="up">↑ Line</button>
+    <button data-action="down">↓ Line</button>
+    <button data-action="pause" id="hold">Pause</button>
+    <button data-action="focus">Toggle controls</button>
+  </footer>
+  <p>Keep the prompter open on Sidecar in the same browser profile. Sending starts the new script at the top and keeps the mic setting.</p>
+</section>
+<div id="halo" hidden></div>
+<script src="cue.js"></script>
+</html>

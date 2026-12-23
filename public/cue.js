@@ -1,0 +1,598 @@
+const $=id=>document.getElementById(id)
+const copy=$('copy'),stage=$('stage'),main=document.querySelector('main'),area=document.querySelector('#editor textarea')
+const demo=`Welcome to your first take.
+Read this sentence at your own pace. The words will move with you.
+
+Take a breath. When you’re ready, keep reading.
+
+Try saying “Prompter, up” to go back one line. Then say “Prompter, down” to move forward.
+
+Tap Script to paste your own words.`
+let script=localStorage.cueScript||demo
+let size=Number(localStorage.cueSize)||Math.round(Math.max(28,Math.min(innerWidth*.055,innerHeight*.10,68)))
+let paragraphs=[],pos=0,words=[],nodes=[],lines=[],line=0,paused=false,session=null,timer
+function note(msg){
+  $('note').textContent=msg
+  $('note').hidden=false
+  clearTimeout(timer)
+  timer=setTimeout(()=>$('note').hidden=true,3500)
+}
+function render(){
+  copy.replaceChildren()
+  words=[]; nodes=[]; paragraphs=[]; let boundary=true
+  for(const [i,paragraph] of script.split(/\n/).entries()){
+    if(i)copy.append(document.createElement('br'))
+    if(!paragraph.trim()){boundary=true;continue}
+    if(boundary || !/\n\s*\n/.test(script))paragraphs.push(nodes.length)
+    boundary=false
+    for(const word of paragraph.match(/\S+/g)||[]){
+      const span=document.createElement('span')
+      span.textContent=word
+      span.dataset.i=nodes.length
+      copy.append(span,' ')
+      nodes.push(span)
+      words.push(word.toLowerCase().replace(/[^a-z0-9]/g,''))
+    }
+  }
+  pos=0
+  layout()
+}
+function layout(){
+  copy.style.fontSize=size+'px'
+  $('cue').style.marginTop=(size*.68-$('cue').offsetHeight/2)+'px'
+  lines=[]
+  for(let i=0;i<nodes.length;i++){
+    const y=nodes[i].offsetTop
+    if(!i||y!==lines.at(-1).y)lines.push({y,i})
+  }
+  show()
+}
+function show(matched=false){
+  pos=Math.max(0,Math.min(nodes.length-1,pos))
+  line=lines.findLastIndex(l=>l.i<=pos)
+  copy.style.transform='translateY('+(lines[0].y-lines[line].y)+'px)'
+  const end=lines[line+1]?.i??nodes.length
+  nodes.forEach((node,i)=>{
+    const cls=i<lines[line].i?'past':i<end?(matched&&i===pos?'matched current':'current'):''
+    if(node.className!==cls)node.className=cls
+  })
+  $('bar').style.width=100*(pos+1)/nodes.length+'%'
+  publish()
+}
+function move(n){
+  pos=lines[Math.max(0,Math.min(lines.length-1,line+n))].i
+  show()
+}
+function status(){
+  $('status').textContent=!session?'Mic off':paused?'Paused':'Listening'
+  main.classList.toggle('on',!!session)
+  $('start').hidden=!!session
+  $('stop').hidden=!session
+}
+function command(action,n=1,unit='line'){
+  let message
+  if(action==='pause'||action==='resume'){
+    paused=action==='pause'
+    message=paused?'Paused · Mic on':'Following'
+  }else if(action==='restart'||action==='bottom'){
+    pos=action==='restart'?0:lines.at(-1).i
+    message=action==='restart'?'Back to start':'Last line'
+    show()
+  }else{
+    const delta=action==='up'?-n:n
+    if(unit==='paragraph'){
+      const current=paragraphs.findLastIndex(i=>i<=pos)
+      pos=paragraphs[Math.max(0,Math.min(paragraphs.length-1,current+delta))]
+      show()
+    }else move(delta)
+    message=n===0?'Paragraph start':(delta<0?'↑ ':'↓ ')+n+' '+unit+(n===1?'':'s')
+  }
+  status()
+  note(message)
+}
+
+function parseCommand(raw){
+  const s=raw.replace(/^(?:(?:please|can you|could you|would you|let's|just) )+/,'')
+    .replace(/ please$/,'').replace(/^(?:take me|bring me|scroll|jump|move|go|skip|head|return|rewind)(?: me)? /,'')
+    .replace(/^(?:all the way |back |up |down )*(?:to )?(?:the |very )*(top|bottom|beginning|end|start)(?: of (?:the |my )?script)?$/,'$1')
+  if(/^(top|beginning|start|restart|start over|from the top|reset)$/.test(s))return ['restart']
+  if(/^(bottom|end)$/.test(s))return ['bottom']
+  if(/^(pause|stop|hold|hold on|stop scrolling|pause scrolling)$/.test(s))return ['pause']
+  if(/^(resume|continue|keep going|start following|start scrolling)$/.test(s))return ['resume']
+  if(/^(?:(?:back )?to (?:the )?(?:start|beginning) of (?:this|the|the current) paragraph|(?:restart|repeat|start) (?:this|the|the current) paragraph(?: over)?)$/.test(s))return ['up',0,'paragraph']
+  const numbers={a:1,one:1,two:2,to:2,too:2,three:3,four:4,for:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10}
+  const move=s.replace(/^(?:back )?to (?:the )?(previous|next|last) /,'$1 ')
+    .replace(/^(?:back )?up /,'up ').replace(/^(back|down|up|forward) by /,'$1 ')
+    .replace(/^(.+?) (up|down|back|forward)$/,'$2 $1')
+    .match(/^(up|back|backwards?|previous|last|down|forward[s]?|next)(?: (\w+))?(?: (lines?|paragraphs?))?$/)
+  if(!move)return null
+  let [,dir,count,unit]=move
+  if(!unit&&/^(lines?|paragraphs?)$/.test(count)){unit=count;count=null}
+  if(count&&!Object.hasOwn(numbers,count))return null
+  if(!unit&&['to','for'].includes(count))return null
+  return [/^(up|back|previous|last)/.test(dir)?'up':'down',numbers[count]||1,unit?.startsWith('paragraph')?'paragraph':'line']
+}
+// Align the end of the spoken phrase with nearby words. Require stronger
+// evidence for longer skips, and never seek backwards on a partial result.
+function follow(heard){
+  // Check each new word, since one recognition update can span a line.
+  const tail=heard.slice(-8)
+  let best=-Infinity,target=pos
+  for(let i=pos;i<Math.min(pos+80,words.length);i++){
+    if(words[i]!==tail.at(-1))continue
+    let hits=1,j=i-1
+    for(let k=tail.length-2;k>=0&&j>=0;k--){
+      if(words[j]===tail[k]){hits++;j--}
+      else if(words[j-1]===tail[k]){hits++;j-=2}
+    }
+    const d=i-pos
+    if(hits<(d<=1?1:d<=6?2:d<=18?3:5))continue
+    const score=hits-d*.06
+    if(score>best){best=score;target=i}
+  }
+  if(best===-Infinity)return false
+  pos=target
+  show(true)
+  return true
+}
+let pending=null
+const historyStack=[]
+const review=$('review')
+function editRange(which,unit){
+  let starts
+  if(unit==='paragraph')starts=paragraphs
+  else if(unit==='line')starts=lines.map(l=>l.i)
+  else{
+    starts=[0]
+    const boundaries=new Set(paragraphs)
+    for(let i=1;i<nodes.length;i++){
+      const last=nodes[i-1].textContent
+      if(boundaries.has(i)||(/[.!?…]["'”’)\]]*$/.test(last)&&!/^(Mr|Ms|Mrs|Dr|Prof|e\.g|i\.e)\.$/i.test(last)))starts.push(i)
+    }
+  }
+  const index=starts.findLastIndex(i=>i<=pos)+(which==='next'?1:['previous','last'].includes(which)?-1:0)
+  if(index<0||index>=starts.length)return null
+  return [starts[index],starts[index+1]??nodes.length]
+}
+function propose(raw){
+  const match=raw.match(/^(remove|delete|cut out|cut|take out|get rid of|replace|change|rewrite) (?:(?:that|the) )?(?:(this|that|it|current|last|previous|next|the) )?(part|bit|line|sentence|paragraph|this|that|it)(?: out)?(?: (?:with|to|so it says) (.+))?$/)
+  if(!match)return false
+  const [,verb,which,target,dictation]=match
+  const replace=['replace','change','rewrite'].includes(verb)
+  if(replace!==!!dictation){note('Try “Prompter, replace this sentence with…”');return true}
+  const unit=['paragraph','line'].includes(target)?target:'sentence'
+  const range=editRange(which,unit)
+  if(!range){note('No '+which+' '+unit);return true}
+  const [first,end]=range
+  const tokens=Array.from(script.matchAll(/\S+/g))
+  const from=tokens[first].index,to=tokens[end-1].index+tokens[end-1][0].length
+  const original=script.slice(from,to)
+  let insert=''
+  if(replace){
+    insert=dictation.replace(/\bi\b/g,'I')
+    if(unit!=='line'||/^[A-Z]/.test(original))insert=insert[0].toUpperCase()+insert.slice(1)
+    insert+=original.match(/[.?!]$/)?.[0]||''
+  }
+  let next=script.slice(0,from)+insert+script.slice(to)
+  if(!replace){
+    const left=script.slice(0,from),right=script.slice(to)
+    const gap=[left.match(/\s*$/)[0],right.match(/^\s*/)[0]]
+    next=(left.trimEnd()+gap.sort((a,b)=>b.length-a.length)[0]+right.trimStart()).trim()
+  }
+  if(!next){note('That would remove the whole script. Use Script to clear it.');return true}
+  pending={script:next,pos:first}
+  $('question').textContent=(replace?'Replace ':'Remove ')+unit+'?'
+  $('original').textContent=original
+  $('replacement').textContent=insert
+  $('replacement').hidden=!replace
+  $('apply').textContent=replace?'Replace':'Remove'
+  review.showModal()
+  publish()
+  return true
+}
+function dismiss(){
+  pending=null
+  review.close()
+  publish()
+}
+function restore(state){
+  localStorage.cueScript=state.script
+  script=state.script
+  render()
+  pos=state.pos
+  show()
+}
+function applyEdit(){
+  if(!pending)return
+  historyStack.push({script,pos})
+  if(historyStack.length>20)historyStack.shift()
+  restore(pending)
+  dismiss()
+  $('undo').hidden=false
+  note('Saved · Say “Prompter, undo” to restore')
+}
+function undoEdit(){
+  if(!historyStack.length)return note('No voice edits to undo')
+  restore(historyStack.pop())
+  $('undo').hidden=!historyStack.length
+  note('Edit undone')
+}
+$('apply').onclick=applyEdit
+$('keep').onclick=dismiss
+$('undo').onclick=undoEdit
+review.oncancel=dismiss
+function handleCommand(raw,canConfirm){
+  const clean=raw.replace(/^(?:(?:oh|uh|um|all|okay|please|can you|could you|would you|let's|lets|let us|just) )+/,'').replace(/ please$/,'')
+  if(pending){
+    if(/^(cancel|never mind|nevermind|keep it|discard)$/.test(clean))dismiss()
+    else if(canConfirm&&/^(confirm|apply|do it|save|yes)$/.test(clean))applyEdit()
+    else $('hint').textContent='Say “Prompter, confirm” or “Prompter, cancel” after a pause.'
+    return
+  }
+  if(/^(undo|undo that|undo last edit|undo the last edit|put it back)$/.test(clean))return undoEdit()
+  if(propose(clean))return
+  const parsed=parseCommand(raw)
+  if(parsed)command(...parsed)
+  else if(raw)note('Try “Prompter, back one paragraph”')
+}
+
+let previous='',executed=0,carry='',expires=0
+function transcript(text,final){
+  if($('editor').open)return
+  if(!previous&&Date.now()>expires)carry=''
+  const full=(carry+' '+text).trim()
+  const pieces=full.split(/\b(?:prompter|prompt her|prompt or|prompt to(?= (?:replace|change|remove|cut|delete)))\b/)
+  const prior=previous.split(/\b(?:prompter|prompt her|prompt or|prompt to(?= (?:replace|change|remove|cut|delete)))\b/)[0].trim()
+  const phrase=pieces[0].trim()
+  if(!pending&&!paused&&phrase&&phrase!==prior){
+    const tokens=phrase.split(' ')
+    const before=prior.split(' ')
+    let first=0
+    while(first<tokens.length&&tokens[first]===before[first])first++
+    for(let k=first;k<tokens.length;k++)follow(tokens.slice(Math.max(0,k-7),k+1))
+  }
+  // Wait for a pause or another wake word. "Back" may grow into "back two paragraphs".
+  const complete=pieces.length-(final?0:1)
+  for(let i=executed+1;i<complete;i++){
+    const raw=pieces[i].trim()
+    handleCommand(raw,final&&pieces.length===2)
+    executed=i
+  }
+  previous=full
+  if(final){
+    carry=pieces.length>1&&!pieces.at(-1).trim()?'prompter':''
+    expires=Date.now()+3000
+    previous='';executed=0
+  }
+}
+// Sidecar disconnects on display sleep. Keep only a visible, listening reader awake.
+async function keepReaderAwake(s){
+  if(!s?.mic || s.lockPending || document.hidden || (s.lock && !s.lock.released))return
+  s.lockPending=true
+  try{
+    const lock=await navigator.wakeLock.request('screen')
+    if(session!==s || document.hidden)await lock.release()
+    else s.lock=lock
+  }catch{
+    if(session===s&&!document.hidden)note('Screen may sleep · Wake lock unavailable')
+  }finally{
+    s.lockPending=false
+  }
+}
+document.addEventListener('visibilitychange',()=>keepReaderAwake(session))
+function stop(){
+  if(pending)dismiss()
+  const s=session
+  session=null
+  s?.lock?.release()
+  s?.stream?.getTracks().forEach(t=>t.stop())
+  clearInterval(s?.watch)
+  $('heard').textContent=''
+  $('volume').style.width='0'
+  s?.ctx.close()
+  s?.ws?.close()
+  paused=false;previous='';executed=0;carry=''
+  main.classList.remove('focus')
+  status()
+}
+async function start(){
+  if(session)return
+  const s=session={ctx:new AudioContext({sampleRate:16000})}
+  status()
+  $('status').textContent='Starting…'
+  try{
+    await s.ctx.resume()
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true})
+    if(session!==s){stream.getTracks().forEach(t=>t.stop());return}
+    s.stream=stream
+    await s.ctx.audioWorklet.addModule('/mic.js')
+    if(session!==s)return
+    const ws=s.ws=new WebSocket('ws://'+location.host+'/voice')
+    const mic=s.mic=new AudioWorkletNode(s.ctx,'mic')
+    const label=stream.getAudioTracks()[0].label.replace(/^Default - /,'')
+    s.lastSignal=s.lastText=Date.now()
+    $('heard').textContent=label+' · Read the white line'
+    s.watch=setInterval(()=>{
+      if(Date.now()-s.lastSignal>3500)$('heard').textContent='No sound · Check '+label
+      else if(Date.now()-s.lastText>5000)$('heard').textContent='Hearing sound · Read the white line'
+    },500)
+    mic.port.onmessage=e=>{
+      if(session!==s||ws.readyState!==1)return
+      const pcm=new Int16Array(e.data)
+      let sum=0
+      for(const x of pcm)sum+=x*x
+      const rms=Math.sqrt(sum/pcm.length)/32768
+      if(rms>0.001)s.lastSignal=Date.now()
+      $('volume').style.width=Math.min(100,Math.sqrt(rms)*350)+'%'
+      ws.send(e.data)
+    }
+    ws.onopen=()=>{
+      if(session!==s)return
+      keepReaderAwake(s)
+      s.ctx.createMediaStreamSource(stream).connect(mic).connect(s.ctx.destination)
+      status()
+    }
+    ws.onmessage=e=>{
+      if(session!==s)return
+      const [text,final]=JSON.parse(e.data)
+      if(text){
+        s.lastText=Date.now()
+        $('heard').textContent='Heard “'+text.split(' ').slice(-5).join(' ')+'”'
+      }
+      transcript(text,final)
+    }
+    ws.onclose=()=>{if(session===s){stop();note('Lost connection. Reopen Cue on your Mac.')}}
+  }catch(err){
+    if(session===s){stop();note(err.name==='NotAllowedError'?'Allow the microphone in Chrome and Mac settings, then try again.':'Could not start microphone · '+err.name)}
+  }
+}
+$('start').onclick=start
+$('stop').onclick=stop
+window.addEventListener('pagehide',stop)
+$('help').onclick=()=>$('guide').showModal()
+$('close').onclick=()=>$('guide').close()
+$('edit').onclick=()=>{area.value=script;$('editor').showModal();area.select()}
+$('cancel').onclick=()=>$('editor').close()
+$('clear').onclick=()=>{area.value='';area.focus()}
+function useScript(value){
+  historyStack.length=0
+  $('undo').hidden=true
+  script=value
+  localStorage.cueScript=script
+  render()
+}
+$('save').onclick=()=>{
+  useScript(area.value.trim()||demo)
+  $('editor').close()
+}
+$('reset').onclick=()=>command('restart')
+function updateOrientation(){
+  const x=$('mirror').ariaPressed==='true'?-1:1
+  const y=$('vertical').ariaPressed==='true'?-1:1
+  const transform='scale('+x+','+y+')'
+  stage.style.transform=review.style.transform=transform
+  $('note').style.transform='translateX(-50%) '+transform
+}
+for(const id of ['mirror','vertical']){
+  const button=$(id)
+  button.ariaPressed=String(localStorage.getItem('cue-'+id)==='true')
+  button.onclick=()=>{
+    button.ariaPressed=String(button.ariaPressed!=='true')
+    updateOrientation()
+    publish()
+    localStorage.setItem('cue-'+id,button.ariaPressed)
+  }
+}
+updateOrientation()
+for(const [id,delta] of [['larger',4],['smaller',-4]]){
+  $(id).onclick=()=>{size=Math.max(20,Math.min(120,size+delta));localStorage.cueSize=size;layout()}
+}
+$('focus').onclick=()=>main.classList.add('focus')
+let y
+stage.onpointerdown=e=>{y=e.clientY}
+stage.onpointerup=e=>{
+  const diff=(y-e.clientY)*($('vertical').ariaPressed==='true'?-1:1)
+  if(Math.abs(diff)>25)move(Math.sign(diff)*Math.max(1,Math.round(Math.abs(diff)/(size*1.36))))
+  else if(main.classList.contains('focus'))main.classList.remove('focus')
+  else if(e.target.dataset.i!==undefined){pos=Number(e.target.dataset.i);show()}
+}
+let wheel=0
+stage.onwheel=e=>{wheel+=e.deltaY;if(Math.abs(wheel)>65){move(Math.sign(wheel));wheel=0}}
+window.onkeydown=e=>{
+  if($('editor').open&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){
+    e.preventDefault()
+    $('save').click()
+    return
+  }
+  if(document.querySelector('dialog[open]'))return
+  if(e.key.toLowerCase()==='s'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.repeat){
+    e.preventDefault()
+    $('edit').click()
+    return
+  }
+  if(e.key.toLowerCase()==='v'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.repeat)$('vertical').click()
+  if(e.key==='Escape')main.classList.remove('focus')
+  if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();move(e.key==='ArrowUp'?-1:1)}
+  if(e.code==='Space'&&!e.repeat){e.preventDefault();session?stop():start()}
+}
+const channel=new BroadcastChannel('cue-local-v1')
+function setupReader(){
+  $('pair').onclick=pair
+  $('donePair').onclick=()=>$('pairing').close()
+  $('unpair').onclick=()=>{cast?.close();$('pairing').close()}
+  window.addEventListener('pagehide',()=>cast?.close())
+
+  const halo=$('halo')
+  let fade
+  document.addEventListener('pointermove',e=>{
+    if(e.pointerType!=='mouse')return
+    const parent=document.querySelector('dialog[open]')||document.body
+    if(halo.parentNode!==parent)parent.append(halo)
+    const rect=parent.getBoundingClientRect()
+    // The preview is transformed for glass, so use its local coordinates.
+    const flipped=parent===review
+    const left=flipped&&$('mirror').ariaPressed==='true'?rect.right-e.clientX:e.clientX-rect.left
+    const top=flipped&&$('vertical').ariaPressed==='true'?rect.bottom-e.clientY:e.clientY-rect.top
+    halo.style.transform='translate('+ (flipped?left:e.clientX)+'px,'+ (flipped?top:e.clientY)+'px)'
+    halo.hidden=false
+    clearTimeout(fade)
+    fade=setTimeout(()=>halo.hidden=true,1100)
+  })
+  document.documentElement.onpointerleave=()=>halo.hidden=true
+  $('remoteButton').onclick=()=>window.open('/#remote','cueRemote','popup,width=720,height=780')
+  channel.onmessage=({data})=>{
+    const {action,value}=data
+    let result=''
+    if(action==='ping'||action==='load'){
+      // Never replace an unsent draft on a heartbeat.
+    }else if(document.querySelector('dialog[open]')){
+      result='Close the open dialog on the prompter first.'
+    }else if(action==='send'&&value?.trim()){
+      useScript(value.trim())
+      result='Script loaded'
+    }else if(action==='focus')main.classList.toggle('focus')
+    else if(['up','down','restart','pause','resume'].includes(action))command(action)
+    channel.postMessage({state:$('status').textContent,paused,result,script:action==='load'?script:undefined})
+  }
+}
+function setupRemote(){
+  document.title='Cue • Mac remote'
+  main.hidden=true
+  $('remote').hidden=false
+  window.onkeydown=null
+  const draft=$('draft')
+  draft.value=localStorage.cueScript||''
+  let last=0
+  function request(action){
+    if(action==='send'&&!draft.value.trim()){
+      $('result').textContent='Paste a script first.'
+      return
+    }
+    channel.postMessage({action,value:action==='send'?draft.value:undefined})
+  }
+  function connected(on){
+    for(const button of $('remote').querySelectorAll('button'))button.disabled=!on
+    if(!on)$('linkState').textContent='Waiting for prompter'
+  }
+  channel.onmessage=({data})=>{
+    if(!data.state)return
+    last=Date.now()
+    connected(true)
+    $('linkState').textContent='Connected · '+data.state
+    $('hold').textContent=data.paused?'Resume':'Pause'
+    $('hold').dataset.action=data.paused?'resume':'pause'
+    $('hold').disabled=data.state==='Mic off'
+    if(data.script!==undefined){draft.value=data.script;$('result').textContent='Current script loaded'}
+    if(data.result)$('result').textContent=data.result
+  }
+  draft.oninput=()=>$('result').textContent='Draft · ⌘ Enter to send'
+  draft.onkeydown=e=>{
+    if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('send').click()}
+  }
+  $('load').onclick=()=>request('load')
+  $('send').onclick=()=>request('send')
+  for(const button of document.querySelectorAll('[data-action]'))button.onclick=()=>request(button.dataset.action)
+  connected(false)
+  request('ping')
+  setInterval(()=>{
+    if(Date.now()-last>4000)connected(false)
+    request('ping')
+  },1500)
+}
+let cast=null
+function publish(){
+  if(cast?.readyState!==1)return
+  cast.send(JSON.stringify({script,pos,size,transform:stage.style.transform,
+    matched:!!nodes[pos]?.classList.contains('matched'),
+    edit:pending?[$('question').textContent,$('original').textContent,$('replacement').textContent]:null}))
+}
+function pair(){
+  $('pairing').showModal()
+  if(cast)return
+  $('pairStatus').textContent='Opening display…'
+  const ws=cast=new WebSocket('ws://'+location.host+'/cast')
+  ws.onmessage=e=>{
+    const data=JSON.parse(e.data)
+    if(data.error){note(data.error);$('pairStatus').textContent=data.error;return}
+    if(data.url){
+      $('qr').src=data.qr
+      $('address').textContent=data.url
+      $('qr').hidden=false
+      publish()
+    }
+    $('pairStatus').textContent=data.connected?'Display connected':'Scan with the iPad camera on the same Wi-Fi'
+    $('pair').textContent=data.connected?'iPad ✓':'iPad …'
+    $('pair').ariaPressed='true'
+    if(data.connected)$('pairing').close()
+  }
+  ws.onclose=()=>{
+    if(cast!==ws)return
+    cast=null
+    $('pair').textContent='iPad'
+    $('pair').ariaPressed='false'
+    $('qr').hidden=true
+    $('address').textContent=''
+    if($('pairStatus').textContent==='Opening display…')$('pairStatus').textContent='Could not start sharing'
+  }
+}
+function displayOnly(){
+  document.title='Cue • Wireless display'
+  main.classList.add('focus')
+  window.onkeydown=stage.onpointerdown=stage.onpointerup=stage.onwheel=null
+  const key=location.hash.slice(1)
+  const banner=$('connection')
+  function message(text){banner.textContent=text;banner.hidden=false}
+  let socket, retry
+  function connect(){
+    if(!key)return message('Scan the QR code in Cue on your Mac.')
+    clearTimeout(retry)
+    const ws=socket=new WebSocket('ws://'+location.host+'/watch')
+    ws.onopen=()=>ws.send(key)
+    ws.onmessage=e=>{
+      if(socket!==ws)return
+      const data=JSON.parse(e.data)
+      banner.hidden=true
+      stage.style.transform=review.style.transform=data.transform
+      const scaled=Math.max(22,Math.round(data.size*Math.min(1,innerWidth/1000)))
+      if(script!==data.script||!nodes.length){
+        script=data.script
+        size=scaled
+        render()
+      }else if(size!==scaled){size=scaled;layout()}
+      pos=data.pos
+      show(data.matched)
+      if(data.edit){
+        $('question').textContent=data.edit[0]
+        $('original').textContent=data.edit[1]
+        $('replacement').textContent=data.edit[2]
+        $('replacement').hidden=!data.edit[2]
+        $('apply').parentElement.hidden=true
+        if(!review.open)review.showModal()
+      }else review.close()
+    }
+    ws.onclose=e=>{
+      if(socket!==ws)return
+      review.close()
+      if([1001,1008,4001].includes(e.code)){
+        copy.replaceChildren()
+        return message('Display ended. Scan the latest QR code on the Mac.')
+      }
+      message('Reconnecting to Mac…')
+      retry=setTimeout(connect,1500)
+    }
+  }
+  message('Connecting to Mac…')
+  new ResizeObserver(()=>{if(nodes.length)layout()}).observe(stage)
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&socket?.readyState===3&&retry)connect()
+  })
+  connect()
+}
+
+if(location.port==='8770')displayOnly()
+else if(location.hash==='#remote')setupRemote()
+else{
+  render()
+  new ResizeObserver(layout).observe(stage)
+  setupReader()
+}

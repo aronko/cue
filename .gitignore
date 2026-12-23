@@ -1,0 +1,17 @@
+.venv/
+vosk-model-*/
+*.zip
+__pycache__/
+.DS_Store
+.env
+.env.*
+*.app/
+*.log
+*.py[cod]
+dist/
+build/
+node_modules/
+.cue-setup.*/
+*.mov
+*.mp4
+*.wav
