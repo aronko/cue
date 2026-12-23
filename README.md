@@ -8,9 +8,11 @@ English speech recognition runs locally with [Vosk](https://alphacephei.com/vosk
 
 ## Build the Mac app
 
-Tested on Apple silicon. Install the Xcode Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/) (`brew install uv`). Open Terminal in the repository folder and run
+Tested on Apple silicon. Install the Xcode Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/) (`brew install uv`). Open Terminal and run
 
 ```sh
+git clone https://github.com/aronko/cue.git
+cd cue
 ./mac/build.command
 open dist/Cue.app
 ```
@@ -75,3 +77,7 @@ The Mac keeps its display awake during sharing. iPad Auto-Lock can still interru
 ## Development
 
 See [Contributing](CONTRIBUTING.md) for tests and [Security](SECURITY.md) for the local data flow and reporting guidance. The source tree excludes the speech model, Python environment and built app. See [third-party components](THIRD_PARTY.md).
+
+## License
+
+Cue’s source code is available under the [MIT License](LICENSE). See [third-party components](THIRD_PARTY.md) for the speech model and dependencies.
