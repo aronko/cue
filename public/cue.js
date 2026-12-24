@@ -521,8 +521,9 @@ const channel=new BroadcastChannel('cue-local-v1')
 function setupReader(){
   $('pair').onclick=pair
   $('donePair').onclick=()=>$('pairing').close()
-  $('unpair').onclick=()=>{cast?.close();$('pairing').close()}
-  window.addEventListener('pagehide',()=>cast?.close())
+  $('unpair').onclick=()=>{unpair();$('pairing').close()}
+  $('control').onchange=publish
+  window.addEventListener('pagehide',unpair)
 
   const halo=$('halo')
   let fade
@@ -601,24 +602,47 @@ function setupRemote(){
     request('ping')
   },1500)
 }
-let cast=null
+// The key lives only in this page. It lets the same link work again if the local server restarts.
+let cast=null,castKey='',castRetry
 function publish(){
   if(cast?.readyState!==1)return
-  cast.send(JSON.stringify({script,pos,size,transform:stage.style.transform,
-    matched:!!nodes[pos]?.classList.contains('matched'),
-    edit:pending?[$('question').textContent,$('original').textContent,$('replacement').textContent]:null}))
+  cast.send(JSON.stringify({script,pos,size,transform:stage.style.transform,matched:matching,
+    edit:pending?[$('question').textContent,$('original').textContent,$('replacement').textContent]:null,
+    control:$('control').checked,listening:!!session,paused}))
 }
 function pair(){
   $('pairing').showModal()
-  if(cast)return
-  $('pairStatus').textContent='Opening display…'
+  if(!cast)share()
+}
+function unpair(){
+  const ws=cast
+  castKey=''
+  unshared()
+  ws?.close()
+}
+function unshared(){
+  cast=null
+  clearTimeout(castRetry)
+  $('pair').textContent='iPad'
+  $('pair').ariaPressed='false'
+  $('qr').hidden=true
+  $('address').textContent=$('others').textContent=''
+}
+function share(){
+  clearTimeout(castRetry)
+  $('pairStatus').textContent=castKey?'Restarting display…':'Opening display…'
   const ws=cast=new WebSocket('ws://'+location.host+'/cast')
+  ws.onopen=()=>ws.send(JSON.stringify({resume:castKey}))
   ws.onmessage=e=>{
+    if(cast!==ws)return
     const data=JSON.parse(e.data)
-    if(data.error){note(data.error);$('pairStatus').textContent=data.error;return}
+    if(data.error){if(!castKey)note(data.error);$('pairStatus').textContent=data.error;return}
+    if(data.action)return fromDisplay(data.action)
     if(data.url){
+      castKey=new URL(data.url).hash.slice(1)
       $('qr').src=data.qr
       $('address').textContent=data.url
+      $('others').textContent=data.others.length?'If that does not open, try '+data.others.join(' or '):''
       $('qr').hidden=false
       publish()
     }
@@ -629,66 +653,148 @@ function pair(){
   }
   ws.onclose=()=>{
     if(cast!==ws)return
-    cast=null
-    $('pair').textContent='iPad'
-    $('pair').ariaPressed='false'
-    $('qr').hidden=true
-    $('address').textContent=''
+    if(castKey){
+      cast=null
+      $('pair').textContent='iPad …'
+      castRetry=setTimeout(share,1500)
+      return
+    }
+    unshared()
     if($('pairStatus').textContent==='Opening display…')$('pairStatus').textContent='Could not start sharing'
   }
 }
+function fromDisplay(action){
+  if(!$('control').checked||$('editor').open||pending)return
+  if(action==='toggle'){if(session)command(paused?'resume':'pause')}
+  else if(action==='back')command('up',1,'paragraph')
+  else if(['restart','up','down'].includes(action))command(action)
+}
+// Page-turner pedals act as keyboards and send one of these pairs.
+const PEDAL={ArrowUp:'up',ArrowLeft:'up',PageUp:'up',ArrowDown:'down',ArrowRight:'down',PageDown:'down',' ':'toggle',b:'back',Home:'restart'}
 function displayOnly(){
   document.title='Cue • Wireless display'
   main.classList.add('focus')
   window.onkeydown=stage.onpointerdown=stage.onpointerup=stage.onwheel=null
   const key=location.hash.slice(1)
-  const banner=$('connection')
-  function message(text){banner.textContent=text;banner.hidden=false}
-  let socket, retry
+  const banner=$('connection'),controls=$('controls')
+  let socket=null,retry,seen=0,delay=500,lost=0,ended=false,control=false,settle
+  function message(text,brief=false){
+    clearTimeout(settle)
+    banner.textContent=text
+    banner.classList.toggle('brief',brief)
+    banner.hidden=false
+  }
   function connect(){
-    if(!key)return message('Scan the QR code in Cue on your Mac.')
     clearTimeout(retry)
     const ws=socket=new WebSocket('ws://'+location.host+'/watch')
+    seen=Date.now()
     ws.onopen=()=>ws.send(key)
     ws.onmessage=e=>{
       if(socket!==ws)return
+      seen=Date.now()
       const data=JSON.parse(e.data)
-      banner.hidden=true
-      stage.style.transform=review.style.transform=data.transform
-      const scaled=Math.max(22,Math.round(data.size*Math.min(1,innerWidth/1000)))
-      if(script!==data.script||!nodes.length){
-        script=data.script
-        size=scaled
-        render()
-      }else if(size!==scaled){size=scaled;layout()}
-      pos=data.pos
-      show(data.matched)
-      if(data.edit){
-        $('question').textContent=data.edit[0]
-        $('original').textContent=data.edit[1]
-        $('replacement').textContent=data.edit[2]
-        $('replacement').hidden=!data.edit[2]
-        $('apply').parentElement.hidden=true
-        if(!review.open)review.showModal()
-      }else review.close()
+      if(data.script!==undefined)update(data)
     }
-    ws.onclose=e=>{
-      if(socket!==ws)return
-      review.close()
-      if([1001,1008,4001].includes(e.code)){
-        copy.replaceChildren()
-        return message('Display ended. Scan the latest QR code on the Mac.')
-      }
-      message('Reconnecting to Mac…')
-      retry=setTimeout(connect,1500)
-    }
+    ws.onclose=e=>{if(socket===ws)drop(e.code)}
   }
+  function drop(code){
+    socket=null
+    allow(false)
+    review.close()
+    if([1008,4000,4001].includes(code)){
+      ended=true
+      copy.replaceChildren()
+      return message('Display ended. Scan the latest QR code on the Mac.')
+    }
+    // Keep the words up through a short drop. A presenter may be mid-sentence.
+    lost||=Date.now()
+    if(Date.now()-lost<30000)message('Reconnecting to Mac…',nodes.length>0)
+    retry=setTimeout(connect,delay)
+    delay=Math.min(delay*2,4000)
+  }
+  function update(data){
+    delay=500
+    if(lost&&nodes.length){
+      message('Connected',true)
+      settle=setTimeout(()=>banner.hidden=true,1500)
+    }else if(!banner.classList.contains('brief'))banner.hidden=true
+    lost=0
+    stage.style.transform=review.style.transform=data.transform
+    const scaled=Math.max(22,Math.round(data.size*Math.min(1,innerWidth/1000)))
+    if(script!==data.script||!nodes.length){
+      script=data.script
+      size=scaled
+      render()
+    }else if(size!==scaled){size=scaled;layout()}
+    pos=data.pos
+    show(data.matched)
+    if(data.edit){
+      $('question').textContent=data.edit[0]
+      $('original').textContent=data.edit[1]
+      $('replacement').textContent=data.edit[2]
+      $('replacement').hidden=!data.edit[2]
+      $('apply').parentElement.hidden=true
+      if(!review.open)review.showModal()
+    }else review.close()
+    allow(data.control)
+    $('toggle').textContent=data.paused?'Resume':'Pause'
+    $('toggle').disabled=!data.listening
+  }
+  function allow(on){
+    if(control===on)return
+    control=on
+    controls.hidden=!on
+  }
+  function press(action){
+    if(control&&socket?.readyState===1)socket.send(action)
+  }
+  for(const button of controls.querySelectorAll('button'))button.onclick=()=>press(button.dataset.press)
+  window.onkeydown=e=>{
+    const action=PEDAL[e.key]
+    if(!action||e.metaKey||e.ctrlKey||e.altKey)return
+    e.preventDefault()
+    if(!e.repeat||action==='up'||action==='down')press(action)
+  }
+  // Tap the script to clear the controls off the glass.
+  stage.onpointerup=()=>{if(control)controls.hidden=!controls.hidden}
+  window.onhashchange=()=>location.reload()
+  if(!key)return message('Scan the QR code in Cue on your Mac.')
   message('Connecting to Mac…')
+  keepDisplayAwake()
   new ResizeObserver(()=>{if(nodes.length)layout()}).observe(stage)
-  document.addEventListener('visibilitychange',()=>{
-    if(!document.hidden&&socket?.readyState===3&&retry)connect()
-  })
+  const wake=()=>{if(!socket&&!ended&&!document.hidden)connect()}
+  document.addEventListener('visibilitychange',wake)
+  window.addEventListener('online',wake)
+  // Wi-Fi can vanish without closing the socket. The Mac sends something every few seconds.
+  setInterval(()=>{
+    if(socket&&Date.now()-seen>9000){
+      const ws=socket
+      drop()
+      ws.close()
+    }
+    if(lost&&!ended&&Date.now()-lost>=30000)message('Still trying to reach the Mac. Check that both devices are on the same Wi-Fi.')
+  },1000)
   connect()
+}
+// Wake locks need HTTPS, which a local link does not have. WebKit keeps the display on while a
+// video with sound plays, but not if it is muted or set to loop, so rewind a silent one by hand.
+async function keepDisplayAwake(){
+  const video=document.createElement('video'),hint=$('awake')
+  video.playsInline=true
+  video.disableRemotePlayback=true
+  video.ontimeupdate=()=>{if(video.currentTime>5)video.currentTime=0}
+  video.onpause=()=>hint.hidden=false
+  video.onplaying=()=>hint.hidden=true
+  const play=()=>{if(video.paused)video.play().catch(()=>{})}
+  // Browsers only allow sound after a touch or a key press.
+  for(const type of ['pointerup','touchend','keydown'])window.addEventListener(type,play)
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&video.currentTime)play()})
+  try{
+    // Safari streams video with range requests. A blob avoids needing them on the server.
+    const response=await fetch('/awake.mp4')
+    video.src=URL.createObjectURL(await response.blob())
+    hint.hidden=false
+  }catch{}
 }
 
 if(location.port==='8770')displayOnly()
