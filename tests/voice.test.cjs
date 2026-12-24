@@ -171,6 +171,16 @@ test('voice tracking and commands', {timeout:60000}, async t => {
     assert.equal(await paragraph(), 2)
   })
 
+  await t.test('an extra wake word in a revision does not replay a move', async () => {
+    await load(story)
+    await hear('prompter down one paragraph prompter')
+    assert.equal(await word(), 'Today')
+    await hear('prompter uh prompter down one paragraph prompter')
+    assert.equal(await word(), 'Today')
+    await say('prompter uh prompter down one paragraph prompter down one paragraph')
+    assert.equal(await word(), 'Fishermen')
+  })
+
   await t.test('edits by voice and keeps wake-like words in dictation', async () => {
     await load(story)
     await hear('prompter replace this sentence with the bell prompted')

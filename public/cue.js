@@ -251,9 +251,9 @@ review.oncancel=dismiss
 function tidy(raw){
   return raw.replace(/^(?:(?:oh|uh|um|all|okay|please|can you|could you|would you|let's|lets|let us|just) )+/,'').replace(/ please$/,'')
 }
-function isCommand(raw){
+function isCommand(raw,reviewing=pending){
   const clean=tidy(raw)
-  if(pending)return CANCEL.test(clean)||CONFIRM.test(clean)
+  if(reviewing)return CANCEL.test(clean)||CONFIRM.test(clean)
   return UNDO.test(clean)||EDIT.test(clean)||!!parseCommand(raw)
 }
 function handleCommand(raw,canConfirm){
@@ -329,7 +329,15 @@ function transcript(text,final){
   previous=full
   // Wait for a pause or another wake word. "Back" may grow into "back two paragraphs".
   // Revisions can add, drop or shift words, so check both the order and the place of each command.
-  commands.forEach(({raw,at,complete},i)=>{
+  // An extra wake word followed by filler must not shift the command count.
+  // Count both grammars because a previous partial may have opened an edit preview.
+  let count=0
+  commands.forEach(({raw,at,complete})=>{
+    if(!isCommand(raw,false)&&!isCommand(raw,true)){
+      if(final&&commands.length===1)handleCommand(raw,false)
+      return
+    }
+    const i=count++
     if(!complete||i<executed||at<=fired+1)return
     executed=i+1
     fired=at
@@ -677,6 +685,7 @@ function displayOnly(){
   window.onkeydown=stage.onpointerdown=stage.onpointerup=stage.onwheel=null
   const key=location.hash.slice(1)
   const banner=$('connection'),controls=$('controls')
+  const awake=new AbortController()
   let socket=null,retry,seen=0,delay=500,lost=0,ended=false,control=false,settle
   function message(text,brief=false){
     clearTimeout(settle)
@@ -703,6 +712,7 @@ function displayOnly(){
     review.close()
     if([1008,4000,4001].includes(code)){
       ended=true
+      awake.abort()
       copy.replaceChildren()
       return message('Display ended. Scan the latest QR code on the Mac.')
     }
@@ -760,7 +770,7 @@ function displayOnly(){
   window.onhashchange=()=>location.reload()
   if(!key)return message('Scan the QR code in Cue on your Mac.')
   message('Connecting to Mac…')
-  keepDisplayAwake()
+  keepDisplayAwake(awake.signal)
   new ResizeObserver(()=>{if(nodes.length)layout()}).observe(stage)
   const wake=()=>{if(!socket&&!ended&&!document.hidden)connect()}
   document.addEventListener('visibilitychange',wake)
@@ -778,7 +788,7 @@ function displayOnly(){
 }
 // Wake locks need HTTPS, which a local link does not have. WebKit keeps the display on while a
 // video with sound plays, but not if it is muted or set to loop, so rewind a silent one by hand.
-async function keepDisplayAwake(){
+async function keepDisplayAwake(signal){
   const video=document.createElement('video'),hint=$('awake')
   video.playsInline=true
   video.disableRemotePlayback=true
@@ -787,12 +797,20 @@ async function keepDisplayAwake(){
   video.onplaying=()=>hint.hidden=true
   const play=()=>{if(video.paused)video.play().catch(()=>{})}
   // Browsers only allow sound after a touch or a key press.
-  for(const type of ['pointerup','touchend','keydown'])window.addEventListener(type,play)
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&video.currentTime)play()})
+  for(const type of ['pointerup','touchend','keydown'])window.addEventListener(type,play,{signal})
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&video.currentTime)play()},{signal})
+  signal.addEventListener('abort',()=>{
+    video.onpause=video.onplaying=video.ontimeupdate=null
+    video.pause()
+    if(video.src)URL.revokeObjectURL(video.src)
+    hint.hidden=true
+  })
   try{
     // Safari streams video with range requests. A blob avoids needing them on the server.
-    const response=await fetch('/awake.mp4')
-    video.src=URL.createObjectURL(await response.blob())
+    const response=await fetch('/awake.mp4',{signal})
+    const blob=await response.blob()
+    if(signal.aborted)return
+    video.src=URL.createObjectURL(blob)
     hint.hidden=false
   }catch{}
 }

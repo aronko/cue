@@ -35,10 +35,11 @@ test('wireless display', {timeout:90000}, async t => {
     assert.equal(await ipad.isVisible('#awake'), true)
     const played = ipad.evaluate(() => new Promise(done => {
       const play = HTMLMediaElement.prototype.play
-      HTMLMediaElement.prototype.play = function(){done({muted:this.muted,loop:this.loop,type:this.tagName});return play.call(this)}
+      HTMLMediaElement.prototype.play = function(){window.awakeVideo=this;done({muted:this.muted,loop:this.loop,type:this.tagName});return play.call(this)}
     }))
     await ipad.touchscreen.tap(500,700)
     assert.deepEqual(await played, {muted:false,loop:false,type:'VIDEO'})
+    await ipad.waitForFunction(() => window.awakeVideo.currentTime>0)
   })
 
   await t.test('is view only by default', async () => {
@@ -129,6 +130,9 @@ test('wireless display', {timeout:90000}, async t => {
     await page.click('#unpair')
     await ipad.waitForFunction(() => /^Display ended/.test(document.getElementById('connection').textContent))
     assert.equal(await ipad.evaluate(() => copy.childElementCount), 0)
+    await ipad.touchscreen.tap(500,200)
+    assert.equal(await ipad.evaluate(() => window.awakeVideo.paused), true)
+    assert.equal(await ipad.isVisible('#awake'), false)
     assert.equal(await page.textContent('#pair'), 'iPad')
     await page.click('#pair')
     await page.waitForSelector('#qr', {state:'visible'})
