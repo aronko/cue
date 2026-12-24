@@ -13,7 +13,7 @@ res="$app/Contents/Resources"
 .venv/bin/pyinstaller --log-level WARN --onedir --specpath "$out" --workpath "$out/work" --distpath "$res" \
   --name engine --add-binary "$PWD/.venv/lib/python3.12/site-packages/vosk/libvosk.dyld:vosk" --hidden-import _cffi_backend server.py
 mkdir "$res/public"
-cp public/{index.html,cue.js,mic.js} "$res/public/"
+cp public/{index.html,match.js,cue.js,mic.js,awake.mp4} "$res/public/"
 cp -R vosk-model-small-en-us-0.15 "$res/"
 cp mac/Info.plist "$app/Contents/"
 swiftc -O mac/Cue.swift -o "$app/Contents/MacOS/Cue"

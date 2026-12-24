@@ -27,7 +27,7 @@ test('read, navigate, edit and control a script', {timeout: 40000}, async t => {
   const say = text => page.evaluate(text => transcript(text,true),text)
   const position = () => page.evaluate(() => pos)
   await say('welcome to the studio read at your own pace')
-  assert.equal(await page.textContent('.matched'),'pace.')
+  await page.waitForFunction(() => document.querySelector('.matched')?.textContent==='pace.')
   await say('prompter back one paragraph')
   assert.equal(await position(),0)
   await say('prompter next paragraph')

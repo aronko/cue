@@ -1,15 +1,15 @@
 import os
 import asyncio, json
-from pathlib import Path
 from websockets.asyncio.server import serve
 import vosk
+from assets import serve_file
 from wireless import share
 
 PORT = int(os.environ.get("CUE_PORT", "8769"))
 origin = f'http://127.0.0.1:{PORT}'
 vosk.SetLogLevel(-1)
 model = vosk.Model('vosk-model-small-en-us-0.15')
-files = {'/': 'index.html', '/cue.js': 'cue.js', '/mic.js': 'mic.js'}
+files = {'/': 'index.html', '/match.js': 'match.js', '/cue.js': 'cue.js', '/mic.js': 'mic.js'}
 
 def route(conn, req):
     if req.headers.get('Host') != origin[7:]:
@@ -18,12 +18,7 @@ def route(conn, req):
         return None
     if req.path not in files:
         return conn.respond(404, 'Missing')
-    response = conn.respond(200, (Path('public') / files[req.path]).read_text())
-    del response.headers['Content-Type']
-    response.headers['Content-Type'] = 'text/html; charset=utf-8' if req.path == '/' else 'text/javascript'
-    response.headers['Cache-Control'] = 'no-store'
-    response.headers['Content-Security-Policy'] = f"default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src ws://127.0.0.1:{PORT}; frame-ancestors 'none'"
-    return response
+    return serve_file(conn, files[req.path], f"img-src 'self' data:; connect-src ws://127.0.0.1:{PORT}")
 
 async def listen(ws):
     if ws.request.path == '/cast':

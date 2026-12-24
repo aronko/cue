@@ -1,16 +1,23 @@
 const $=id=>document.getElementById(id)
 const copy=$('copy'),stage=$('stage'),main=document.querySelector('main'),area=document.querySelector('#editor textarea')
 const demo=`Welcome to your first take.
-Read this sentence at your own pace. The words will move with you.
+Read at your own pace. The words will move with you.
 
-Take a breath. When you’re ready, keep reading.
+Take a breath. When you pause, the words wait for you.
 
-Try saying “Prompter, up” to go back one line. Then say “Prompter, down” to move forward.
+Try reading this sentence a little faster. Now slow down again.
+
+To start over, say “Prompter” followed by the word “top.”
+
+Pause here, then try it.
 
 Tap Script to paste your own words.`
+const PACE=140 // words per minute, a comfortable speed for reading to camera
 let script=localStorage.cueScript||demo
 let size=Number(localStorage.cueSize)||Math.round(Math.max(28,Math.min(innerWidth*.055,innerHeight*.10,68)))
-let paragraphs=[],pos=0,words=[],nodes=[],lines=[],line=0,paused=false,session=null,timer
+let paragraphs=[],pos=0,units=[],nodes=[],lines=[],paused=false,session=null,timer
+let lit=0,matching=false,walk // the lit word trails pos while the highlight catches up
+const calm=matchMedia('(prefers-reduced-motion: reduce)')
 function note(msg){
   $('note').textContent=msg
   $('note').hidden=false
@@ -19,7 +26,7 @@ function note(msg){
 }
 function render(){
   copy.replaceChildren()
-  words=[]; nodes=[]; paragraphs=[]; let boundary=true
+  nodes=[]; paragraphs=[]; let boundary=true
   for(const [i,paragraph] of script.split(/\n/).entries()){
     if(i)copy.append(document.createElement('br'))
     if(!paragraph.trim()){boundary=true;continue}
@@ -31,10 +38,11 @@ function render(){
       span.dataset.i=nodes.length
       copy.append(span,' ')
       nodes.push(span)
-      words.push(word.toLowerCase().replace(/[^a-z0-9]/g,''))
     }
   }
+  units=Match.units(nodes.map(node=>node.textContent))
   pos=0
+  forget()
   layout()
 }
 function layout(){
@@ -49,25 +57,49 @@ function layout(){
 }
 function show(matched=false){
   pos=Math.max(0,Math.min(nodes.length-1,pos))
-  line=lines.findLastIndex(l=>l.i<=pos)
+  matching=matched
+  clearTimeout(walk)
+  // Vosk often delivers several words at once. Light them in turn.
+  const behind=pos-lit
+  if(matched&&!calm.matches&&behind>1&&behind<=12){
+    const step=()=>{
+      lit++
+      paint()
+      if(lit<pos)walk=setTimeout(step,Math.min(60,240/behind))
+    }
+    step()
+  }else{
+    lit=pos
+    paint()
+  }
+  publish()
+}
+function paint(){
+  const line=lines.findLastIndex(l=>l.i<=lit)
   copy.style.transform='translateY('+(lines[0].y-lines[line].y)+'px)'
   const end=lines[line+1]?.i??nodes.length
   nodes.forEach((node,i)=>{
-    const cls=i<lines[line].i?'past':i<end?(matched&&i===pos?'matched current':'current'):''
+    const cls=i<lines[line].i?'past':i<end?(matching&&i===lit?'matched current':'current'):''
     if(node.className!==cls)node.className=cls
   })
-  $('bar').style.width=100*(pos+1)/nodes.length+'%'
-  publish()
+  $('bar').style.width=100*(lit+1)/nodes.length+'%'
+}
+// Move by hand or by command. Speech from before the move no longer counts.
+function seek(i){
+  pos=i
+  forget()
+  show()
 }
 function move(n){
-  pos=lines[Math.max(0,Math.min(lines.length-1,line+n))].i
-  show()
+  const line=lines.findLastIndex(l=>l.i<=pos)
+  seek(lines[Math.max(0,Math.min(lines.length-1,line+n))].i)
 }
 function status(){
   $('status').textContent=!session?'Mic off':paused?'Paused':'Listening'
   main.classList.toggle('on',!!session)
   $('start').hidden=!!session
   $('stop').hidden=!session
+  publish()
 }
 function command(action,n=1,unit='line'){
   let message
@@ -75,15 +107,13 @@ function command(action,n=1,unit='line'){
     paused=action==='pause'
     message=paused?'Paused · Mic on':'Following'
   }else if(action==='restart'||action==='bottom'){
-    pos=action==='restart'?0:lines.at(-1).i
+    seek(action==='restart'?0:lines.at(-1).i)
     message=action==='restart'?'Back to start':'Last line'
-    show()
   }else{
     const delta=action==='up'?-n:n
     if(unit==='paragraph'){
       const current=paragraphs.findLastIndex(i=>i<=pos)
-      pos=paragraphs[Math.max(0,Math.min(paragraphs.length-1,current+delta))]
-      show()
+      seek(paragraphs[Math.max(0,Math.min(paragraphs.length-1,current+delta))])
     }else move(delta)
     message=n===0?'Paragraph start':(delta<0?'↑ ':'↓ ')+n+' '+unit+(n===1?'':'s')
   }
@@ -112,27 +142,24 @@ function parseCommand(raw){
   if(!unit&&['to','for'].includes(count))return null
   return [/^(up|back|previous|last)/.test(dir)?'up':'down',numbers[count]||1,unit?.startsWith('paragraph')?'paragraph':'line']
 }
-// Align the end of the spoken phrase with nearby words. Require stronger
-// evidence for longer skips, and never seek backwards on a partial result.
-function follow(heard){
-  // Check each new word, since one recognition update can span a line.
-  const tail=heard.slice(-8)
-  let best=-Infinity,target=pos
-  for(let i=pos;i<Math.min(pos+80,words.length);i++){
-    if(words[i]!==tail.at(-1))continue
-    let hits=1,j=i-1
-    for(let k=tail.length-2;k>=0&&j>=0;k--){
-      if(words[j]===tail[k]){hits++;j--}
-      else if(words[j-1]===tail[k]){hits++;j-=2}
-    }
-    const d=i-pos
-    if(hits<(d<=1?1:d<=6?2:d<=18?3:5))continue
-    const score=hits-d*.06
-    if(score>best){best=score;target=i}
-  }
-  if(best===-Infinity)return false
-  pos=target
-  show(true)
+// Speech since the last move. `spoken` holds the current utterance and `context` the words before it.
+let spoken=[],context=[],fresh=0,longest=0
+function forget(){
+  context=[]
+  fresh=spoken.length
+}
+function unit(){
+  const i=units.findIndex(u=>u.node>=pos)
+  return i<0?units.length-1:i
+}
+// Follow one heard word. Only new speech may pull the reader back, since a
+// revised or shortened partial can briefly end on words already read.
+function follow(k,latest,final){
+  if(k<fresh)return false
+  const heard=[...context,...spoken.slice(fresh,k+1)].slice(-Match.RECENT)
+  const target=Match.align(units,unit(),heard,{unfinished:latest&&!final,back:latest&&spoken.length>longest})
+  if(target<0)return false
+  pos=units[target].node
   return true
 }
 let pending=null
@@ -154,8 +181,12 @@ function editRange(which,unit){
   if(index<0||index>=starts.length)return null
   return [starts[index],starts[index+1]??nodes.length]
 }
+const EDIT=/^(remove|delete|cut out|cut|take out|get rid of|replace|change|rewrite) (?:(?:that|the) )?(?:(this|that|it|current|last|previous|next|the) )?(part|bit|line|sentence|paragraph|this|that|it)(?: out)?(?: (?:with|to|so it says) (.+))?$/
+const CANCEL=/^(cancel|never mind|nevermind|keep it|discard)$/
+const CONFIRM=/^(confirm|apply|do it|save|yes)$/
+const UNDO=/^(undo|undo that|undo last edit|undo the last edit|put it back)$/
 function propose(raw){
-  const match=raw.match(/^(remove|delete|cut out|cut|take out|get rid of|replace|change|rewrite) (?:(?:that|the) )?(?:(this|that|it|current|last|previous|next|the) )?(part|bit|line|sentence|paragraph|this|that|it)(?: out)?(?: (?:with|to|so it says) (.+))?$/)
+  const match=raw.match(EDIT)
   if(!match)return false
   const [,verb,which,target,dictation]=match
   const replace=['replace','change','rewrite'].includes(verb)
@@ -221,49 +252,120 @@ $('apply').onclick=applyEdit
 $('keep').onclick=dismiss
 $('undo').onclick=undoEdit
 review.oncancel=dismiss
+function tidy(raw){
+  return raw.replace(/^(?:(?:oh|uh|um|all|okay|please|can you|could you|would you|let's|lets|let us|just) )+/,'').replace(/ please$/,'')
+}
+function isCommand(raw,reviewing=pending){
+  const clean=tidy(raw)
+  if(reviewing)return CANCEL.test(clean)||CONFIRM.test(clean)
+  return UNDO.test(clean)||EDIT.test(clean)||!!parseCommand(raw)
+}
 function handleCommand(raw,canConfirm){
-  const clean=raw.replace(/^(?:(?:oh|uh|um|all|okay|please|can you|could you|would you|let's|lets|let us|just) )+/,'').replace(/ please$/,'')
+  const clean=tidy(raw)
   if(pending){
-    if(/^(cancel|never mind|nevermind|keep it|discard)$/.test(clean))dismiss()
-    else if(canConfirm&&/^(confirm|apply|do it|save|yes)$/.test(clean))applyEdit()
+    if(CANCEL.test(clean))dismiss()
+    else if(canConfirm&&CONFIRM.test(clean))applyEdit()
     else $('hint').textContent='Say “Prompter, confirm” or “Prompter, cancel” after a pause.'
     return
   }
-  if(/^(undo|undo that|undo last edit|undo the last edit|put it back)$/.test(clean))return undoEdit()
+  if(UNDO.test(clean))return undoEdit()
   if(propose(clean))return
   const parsed=parseCommand(raw)
   if(parsed)command(...parsed)
   else if(raw)note('Try “Prompter, back one paragraph”')
 }
 
-let previous='',executed=0,carry='',expires=0
+// Vosk also hears “prompter” as these phrases. All but the first are ordinary
+// English, so they only count in front of a complete command.
+const WAKE=/\b(prompter|prompters|prompt her|prompt or|prompted|from to|prompt to(?= (?:replace|change|remove|cut|delete)))\b/
+let previous='',executed=0,fired=-2,carry='',expires=0,began=0
+function newUtterance(){
+  previous='';executed=0;fired=-2
+  spoken=[];fresh=0;longest=0
+}
+// Find “Prompter, up” in the script around the reading position. Reading it aloud is not a command.
+function quoted(wake,raw,from){
+  const said=Match.hear(raw)
+  for(let i=from;i<=unit()+6;i++){
+    for(const name of [['prompter'],Match.hear(wake)]){
+      const matched=Match.agree(units,i,[...name,...said])-name.length
+      if(matched===said.length||(matched>=0&&!isCommand(raw)))return i
+    }
+  }
+  return -1
+}
 function transcript(text,final){
   if($('editor').open)return
-  if(!previous&&Date.now()>expires)carry=''
+  if(!previous){
+    if(Date.now()>expires)carry=''
+    began=unit()
+  }
   const full=(carry+' '+text).trim()
-  const pieces=full.split(/\b(?:prompter|prompt her|prompt or|prompt to(?= (?:replace|change|remove|cut|delete)))\b/)
-  const prior=previous.split(/\b(?:prompter|prompt her|prompt or|prompt to(?= (?:replace|change|remove|cut|delete)))\b/)[0].trim()
-  const phrase=pieces[0].trim()
-  if(!pending&&!paused&&phrase&&phrase!==prior){
-    const tokens=phrase.split(' ')
-    const before=prior.split(' ')
-    let first=0
-    while(first<tokens.length&&tokens[first]===before[first])first++
-    for(let k=first;k<tokens.length;k++)follow(tokens.slice(Math.max(0,k-7),k+1))
+  const parts=full.replace(/\btele prompter/g,'teleprompter').split(WAKE)
+  const prior=spoken,commands=[]
+  let same=true,moved=false,from=began
+  spoken=[]
+  const read=phrase=>{
+    const words=Match.hear(phrase)
+    words.forEach((word,i)=>{
+      const k=spoken.push(word)-1
+      if(same&&word===prior[k])return
+      same=false
+      if(!pending&&!paused&&follow(k,i===words.length-1,final))moved=true
+    })
+    if(pending||paused)forget()
   }
-  // Wait for a pause or another wake word. "Back" may grow into "back two paragraphs".
-  const complete=pieces.length-(final?0:1)
-  for(let i=executed+1;i<complete;i++){
-    const raw=pieces[i].trim()
-    handleCommand(raw,final&&pieces.length===2)
-    executed=i
+  read(parts[0])
+  for(let i=1;i<parts.length;i+=2){
+    const wake=parts[i],raw=parts[i+1].trim(),open=commands.at(-1)
+    const inScript=open||pending||paused?-1:quoted(wake,raw,from)
+    if(inScript>=0){
+      // Hold a bare wake word until the next words show whether it was read or meant.
+      if(raw){read('prompter '+raw);from=inScript+1}
+    }else if(wake==='prompter'||(isCommand(raw)&&(final||i+2<parts.length)&&!(open&&tidy(open.raw).match(EDIT)?.[4]))){
+      if(open)open.complete=true
+      commands.push({raw,at:parts.slice(0,i).join(' ').split(/\s+/).length,complete:final})
+    }else if(open)open.raw+=' '+wake+' '+raw
+    else read(wake+' '+raw)
   }
+  if(moved)show(true)
+  longest=Math.max(longest,spoken.length)
   previous=full
+  // Wait for a pause or another wake word. "Back" may grow into "back two paragraphs".
+  // Revisions can add, drop or shift words, so check both the order and the place of each command.
+  // An extra wake word followed by filler must not shift the command count.
+  // Count both grammars because a previous partial may have opened an edit preview.
+  let count=0
+  commands.forEach(({raw,at,complete})=>{
+    if(!isCommand(raw,false)&&!isCommand(raw,true)){
+      if(final&&commands.length===1)handleCommand(raw,false)
+      return
+    }
+    const i=count++
+    if(!complete||i<executed||at<=fired+1)return
+    executed=i+1
+    fired=at
+    handleCommand(raw,final&&commands.length===1)
+  })
   if(final){
-    carry=pieces.length>1&&!pieces.at(-1).trim()?'prompter':''
+    carry=parts.length>1&&!parts.at(-1).trim()?parts.at(-2):''
     expires=Date.now()+3000
-    previous='';executed=0
+    context=[...context,...spoken.slice(fresh)].slice(-Match.RECENT)
+    newUtterance()
   }
+}
+// A short history of mic levels, oldest on the left.
+const levels=Array(24).fill(0)
+function drawLevel(level){
+  levels.push(level)
+  levels.shift()
+  const wave=$('wave'),ink=wave.getContext('2d'),middle=wave.height/2
+  ink.clearRect(0,0,wave.width,wave.height)
+  ink.fillStyle='#8cf3ca'
+  levels.forEach((value,i)=>{
+    const half=Math.max(1,value*middle)
+    ink.fillRect(i*6,middle-half,4,half*2)
+  })
 }
 // Sidecar disconnects on display sleep. Keep only a visible, listening reader awake.
 async function keepReaderAwake(s){
@@ -288,10 +390,12 @@ function stop(){
   s?.stream?.getTracks().forEach(t=>t.stop())
   clearInterval(s?.watch)
   $('heard').textContent=''
-  $('volume').style.width='0'
+  levels.fill(0)
   s?.ctx.close()
   s?.ws?.close()
-  paused=false;previous='';executed=0;carry=''
+  paused=false;carry=''
+  newUtterance()
+  forget()
   main.classList.remove('focus')
   status()
 }
@@ -309,6 +413,7 @@ async function start(){
     if(session!==s)return
     const ws=s.ws=new WebSocket('ws://'+location.host+'/voice')
     const mic=s.mic=new AudioWorkletNode(s.ctx,'mic')
+    let peak=0,quiet=false
     const label=stream.getAudioTracks()[0].label.replace(/^Default - /,'')
     s.lastSignal=s.lastText=Date.now()
     $('heard').textContent=label+' · Read the white line'
@@ -323,7 +428,9 @@ async function start(){
       for(const x of pcm)sum+=x*x
       const rms=Math.sqrt(sum/pcm.length)/32768
       if(rms>0.001)s.lastSignal=Date.now()
-      $('volume').style.width=Math.min(100,Math.sqrt(rms)*350)+'%'
+      // Draw every other 40 ms chunk so the wave stays calm.
+      peak=Math.max(peak,rms)
+      if(quiet=!quiet){drawLevel(Math.min(1,Math.sqrt(peak)*3.5));peak=0}
       ws.send(e.data)
     }
     ws.onopen=()=>{
@@ -351,9 +458,16 @@ $('stop').onclick=stop
 window.addEventListener('pagehide',stop)
 $('help').onclick=()=>$('guide').showModal()
 $('close').onclick=()=>$('guide').close()
-$('edit').onclick=()=>{area.value=script;$('editor').showModal();area.select()}
+function measure(){
+  const count=Match.units(area.value.match(/\S+/g)||[]).length
+  const seconds=Math.ceil(count/PACE*12)*5
+  const time=[seconds>=60&&Math.floor(seconds/60)+' min',seconds%60&&seconds%60+' sec'].filter(Boolean).join(' ')
+  $('length').textContent=count?count+(count===1?' word':' words')+' · about '+time:'No words yet'
+}
+area.oninput=measure
+$('edit').onclick=()=>{area.value=script;measure();$('editor').showModal();area.select()}
 $('cancel').onclick=()=>$('editor').close()
-$('clear').onclick=()=>{area.value='';area.focus()}
+$('clear').onclick=()=>{area.value='';measure();area.focus()}
 function useScript(value){
   historyStack.length=0
   $('undo').hidden=true
@@ -394,7 +508,7 @@ stage.onpointerup=e=>{
   const diff=(y-e.clientY)*($('vertical').ariaPressed==='true'?-1:1)
   if(Math.abs(diff)>25)move(Math.sign(diff)*Math.max(1,Math.round(Math.abs(diff)/(size*1.36))))
   else if(main.classList.contains('focus'))main.classList.remove('focus')
-  else if(e.target.dataset.i!==undefined){pos=Number(e.target.dataset.i);show()}
+  else if(e.target.dataset.i!==undefined)seek(Number(e.target.dataset.i))
 }
 let wheel=0
 stage.onwheel=e=>{wheel+=e.deltaY;if(Math.abs(wheel)>65){move(Math.sign(wheel));wheel=0}}
@@ -419,8 +533,9 @@ const channel=new BroadcastChannel('cue-local-v1')
 function setupReader(){
   $('pair').onclick=pair
   $('donePair').onclick=()=>$('pairing').close()
-  $('unpair').onclick=()=>{cast?.close();$('pairing').close()}
-  window.addEventListener('pagehide',()=>cast?.close())
+  $('unpair').onclick=()=>{unpair();$('pairing').close()}
+  $('control').onchange=publish
+  window.addEventListener('pagehide',unpair)
 
   const halo=$('halo')
   let fade
@@ -499,24 +614,47 @@ function setupRemote(){
     request('ping')
   },1500)
 }
-let cast=null
+// The key lives only in this page. It lets the same link work again if the local server restarts.
+let cast=null,castKey='',castRetry
 function publish(){
   if(cast?.readyState!==1)return
-  cast.send(JSON.stringify({script,pos,size,transform:stage.style.transform,
-    matched:!!nodes[pos]?.classList.contains('matched'),
-    edit:pending?[$('question').textContent,$('original').textContent,$('replacement').textContent]:null}))
+  cast.send(JSON.stringify({script,pos,size,transform:stage.style.transform,matched:matching,
+    edit:pending?[$('question').textContent,$('original').textContent,$('replacement').textContent]:null,
+    control:$('control').checked,listening:!!session,paused}))
 }
 function pair(){
   $('pairing').showModal()
-  if(cast)return
-  $('pairStatus').textContent='Opening display…'
+  if(!cast)share()
+}
+function unpair(){
+  const ws=cast
+  castKey=''
+  unshared()
+  ws?.close()
+}
+function unshared(){
+  cast=null
+  clearTimeout(castRetry)
+  $('pair').textContent='iPad'
+  $('pair').ariaPressed='false'
+  $('qr').hidden=true
+  $('address').textContent=$('others').textContent=''
+}
+function share(){
+  clearTimeout(castRetry)
+  $('pairStatus').textContent=castKey?'Restarting display…':'Opening display…'
   const ws=cast=new WebSocket('ws://'+location.host+'/cast')
+  ws.onopen=()=>ws.send(JSON.stringify({resume:castKey}))
   ws.onmessage=e=>{
+    if(cast!==ws)return
     const data=JSON.parse(e.data)
-    if(data.error){note(data.error);$('pairStatus').textContent=data.error;return}
+    if(data.error){if(!castKey)note(data.error);$('pairStatus').textContent=data.error;return}
+    if(data.action)return fromDisplay(data.action)
     if(data.url){
+      castKey=new URL(data.url).hash.slice(1)
       $('qr').src=data.qr
       $('address').textContent=data.url
+      $('others').textContent=data.others.length?'If that does not open, try '+data.others.join(' or '):''
       $('qr').hidden=false
       publish()
     }
@@ -527,66 +665,158 @@ function pair(){
   }
   ws.onclose=()=>{
     if(cast!==ws)return
-    cast=null
-    $('pair').textContent='iPad'
-    $('pair').ariaPressed='false'
-    $('qr').hidden=true
-    $('address').textContent=''
+    if(castKey){
+      cast=null
+      $('pair').textContent='iPad …'
+      castRetry=setTimeout(share,1500)
+      return
+    }
+    unshared()
     if($('pairStatus').textContent==='Opening display…')$('pairStatus').textContent='Could not start sharing'
   }
 }
+function fromDisplay(action){
+  if(!$('control').checked||$('editor').open||pending)return
+  if(action==='toggle'){if(session)command(paused?'resume':'pause')}
+  else if(action==='back')command('up',1,'paragraph')
+  else if(['restart','up','down'].includes(action))command(action)
+}
+// Page-turner pedals act as keyboards and send one of these pairs.
+const PEDAL={ArrowUp:'up',ArrowLeft:'up',PageUp:'up',ArrowDown:'down',ArrowRight:'down',PageDown:'down',' ':'toggle',b:'back',Home:'restart'}
 function displayOnly(){
   document.title='Cue • Wireless display'
   main.classList.add('focus')
   window.onkeydown=stage.onpointerdown=stage.onpointerup=stage.onwheel=null
   const key=location.hash.slice(1)
-  const banner=$('connection')
-  function message(text){banner.textContent=text;banner.hidden=false}
-  let socket, retry
+  const banner=$('connection'),controls=$('controls')
+  const awake=new AbortController()
+  let socket=null,retry,seen=0,delay=500,lost=0,ended=false,control=false,settle
+  function message(text,brief=false){
+    clearTimeout(settle)
+    banner.textContent=text
+    banner.classList.toggle('brief',brief)
+    banner.hidden=false
+  }
   function connect(){
-    if(!key)return message('Scan the QR code in Cue on your Mac.')
     clearTimeout(retry)
     const ws=socket=new WebSocket('ws://'+location.host+'/watch')
+    seen=Date.now()
     ws.onopen=()=>ws.send(key)
     ws.onmessage=e=>{
       if(socket!==ws)return
+      seen=Date.now()
       const data=JSON.parse(e.data)
-      banner.hidden=true
-      stage.style.transform=review.style.transform=data.transform
-      const scaled=Math.max(22,Math.round(data.size*Math.min(1,innerWidth/1000)))
-      if(script!==data.script||!nodes.length){
-        script=data.script
-        size=scaled
-        render()
-      }else if(size!==scaled){size=scaled;layout()}
-      pos=data.pos
-      show(data.matched)
-      if(data.edit){
-        $('question').textContent=data.edit[0]
-        $('original').textContent=data.edit[1]
-        $('replacement').textContent=data.edit[2]
-        $('replacement').hidden=!data.edit[2]
-        $('apply').parentElement.hidden=true
-        if(!review.open)review.showModal()
-      }else review.close()
+      if(data.script!==undefined)update(data)
     }
-    ws.onclose=e=>{
-      if(socket!==ws)return
-      review.close()
-      if([1001,1008,4001].includes(e.code)){
-        copy.replaceChildren()
-        return message('Display ended. Scan the latest QR code on the Mac.')
-      }
-      message('Reconnecting to Mac…')
-      retry=setTimeout(connect,1500)
-    }
+    ws.onclose=e=>{if(socket===ws)drop(e.code)}
   }
+  function drop(code){
+    socket=null
+    allow(false)
+    review.close()
+    if([1008,4000,4001].includes(code)){
+      ended=true
+      awake.abort()
+      copy.replaceChildren()
+      return message('Display ended. Scan the latest QR code on the Mac.')
+    }
+    // Keep the words up through a short drop. A presenter may be mid-sentence.
+    lost||=Date.now()
+    if(Date.now()-lost<30000)message('Reconnecting to Mac…',nodes.length>0)
+    retry=setTimeout(connect,delay)
+    delay=Math.min(delay*2,4000)
+  }
+  function update(data){
+    delay=500
+    if(lost&&nodes.length){
+      message('Connected',true)
+      settle=setTimeout(()=>banner.hidden=true,1500)
+    }else if(!banner.classList.contains('brief'))banner.hidden=true
+    lost=0
+    stage.style.transform=review.style.transform=data.transform
+    const scaled=Math.max(22,Math.round(data.size*Math.min(1,innerWidth/1000)))
+    if(script!==data.script||!nodes.length){
+      script=data.script
+      size=scaled
+      render()
+    }else if(size!==scaled){size=scaled;layout()}
+    pos=data.pos
+    show(data.matched)
+    if(data.edit){
+      $('question').textContent=data.edit[0]
+      $('original').textContent=data.edit[1]
+      $('replacement').textContent=data.edit[2]
+      $('replacement').hidden=!data.edit[2]
+      $('apply').parentElement.hidden=true
+      if(!review.open)review.showModal()
+    }else review.close()
+    allow(data.control)
+    $('toggle').textContent=data.paused?'Resume':'Pause'
+    $('toggle').disabled=!data.listening
+  }
+  function allow(on){
+    if(control===on)return
+    control=on
+    controls.hidden=!on
+  }
+  function press(action){
+    if(control&&socket?.readyState===1)socket.send(action)
+  }
+  for(const button of controls.querySelectorAll('button'))button.onclick=()=>press(button.dataset.press)
+  window.onkeydown=e=>{
+    const action=PEDAL[e.key]
+    if(!action||e.metaKey||e.ctrlKey||e.altKey)return
+    e.preventDefault()
+    if(!e.repeat||action==='up'||action==='down')press(action)
+  }
+  // Tap the script to clear the controls off the glass.
+  stage.onpointerup=()=>{if(control)controls.hidden=!controls.hidden}
+  window.onhashchange=()=>location.reload()
+  if(!key)return message('Scan the QR code in Cue on your Mac.')
   message('Connecting to Mac…')
+  keepDisplayAwake(awake.signal)
   new ResizeObserver(()=>{if(nodes.length)layout()}).observe(stage)
-  document.addEventListener('visibilitychange',()=>{
-    if(!document.hidden&&socket?.readyState===3&&retry)connect()
-  })
+  const wake=()=>{if(!socket&&!ended&&!document.hidden)connect()}
+  document.addEventListener('visibilitychange',wake)
+  window.addEventListener('online',wake)
+  // Wi-Fi can vanish without closing the socket. The Mac sends something every few seconds.
+  setInterval(()=>{
+    if(socket&&Date.now()-seen>9000){
+      const ws=socket
+      drop()
+      ws.close()
+    }
+    if(lost&&!ended&&Date.now()-lost>=30000)message('Still trying to reach the Mac. Check that both devices are on the same Wi-Fi.')
+  },1000)
   connect()
+}
+// Wake locks need HTTPS, which a local link does not have. WebKit keeps the display on while a
+// video with sound plays, but not if it is muted or set to loop, so rewind a silent one by hand.
+async function keepDisplayAwake(signal){
+  const video=document.createElement('video'),hint=$('awake')
+  video.playsInline=true
+  video.disableRemotePlayback=true
+  video.ontimeupdate=()=>{if(video.currentTime>5)video.currentTime=0}
+  video.onpause=()=>hint.hidden=false
+  video.onplaying=()=>hint.hidden=true
+  const play=()=>{if(video.paused)video.play().catch(()=>{})}
+  // Browsers only allow sound after a touch or a key press.
+  for(const type of ['pointerup','touchend','keydown'])window.addEventListener(type,play,{signal})
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&video.currentTime)play()},{signal})
+  signal.addEventListener('abort',()=>{
+    video.onpause=video.onplaying=video.ontimeupdate=null
+    video.pause()
+    if(video.src)URL.revokeObjectURL(video.src)
+    hint.hidden=true
+  })
+  try{
+    // Safari streams video with range requests. A blob avoids needing them on the server.
+    const response=await fetch('/awake.mp4',{signal})
+    const blob=await response.blob()
+    if(signal.aborted)return
+    video.src=URL.createObjectURL(blob)
+    hint.hidden=false
+  }catch{}
 }
 
 if(location.port==='8770')displayOnly()
