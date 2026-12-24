@@ -1,0 +1,206 @@
+// Send recognizer results to the reader the way Vosk does, partial by partial.
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { open } = require('./cue.cjs')
+
+test('voice tracking and commands', {timeout:60000}, async t => {
+  const { page, errors } = await open(t, 28773)
+  const load = script => page.evaluate(script => {stop();useScript(script);carry='';if(pending)dismiss()}, script)
+  const hear = (text, final=false) => page.evaluate(([text,final]) => transcript(text,final), [text,final])
+  const say = text => hear(text, true)
+  const word = () => page.evaluate(() => nodes[pos].textContent)
+  const position = () => page.evaluate(() => pos)
+  const noted = () => page.evaluate(() => $('note').hidden ? '' : $('note').textContent)
+  const quiet = () => page.evaluate(() => {$('note').hidden=true})
+  const story = 'Welcome to the studio everyone.\n\nToday we counted 25 boats in the harbor before sunrise.\n\n'+
+    'Fishermen check weathered nets along the old stone pier.\n\nThen the market fills with bread and oranges.'
+
+  await t.test('follows partial results as they grow and change', async () => {
+    await load(story)
+    await hear('welcome')
+    await hear('welcome to a')
+    assert.equal(await word(), 'to')
+    await hear('welcome to the studio')
+    assert.equal(await word(), 'studio')
+    await hear('welcome to the')
+    assert.equal(await word(), 'studio')
+    await say('welcome to the studio every one')
+    assert.equal(await word(), 'everyone.')
+    await hear('today we counted twenty')
+    assert.equal(await word(), '25')
+    await say('today we counted twenty five votes in the harbour')
+    assert.equal(await word(), 'harbor')
+  })
+
+  await t.test('a shortened partial never pulls the reader back', async () => {
+    await load(story)
+    await hear('welcome to the studio everyone today we counted')
+    assert.equal(await word(), 'counted')
+    await hear('welcome to the studio everyone')
+    assert.equal(await word(), 'counted')
+  })
+
+  await t.test('lights skipped words one at a time', async () => {
+    await load(story)
+    const lit = await page.evaluate(async () => {
+      const seen = []
+      new MutationObserver(() => {
+        const text = document.querySelector('.matched')?.textContent
+        if(text && text !== seen.at(-1))seen.push(text)
+      }).observe(copy,{subtree:true,attributes:true})
+      transcript('welcome to the studio everyone',true)
+      await new Promise(done => setTimeout(done,500))
+      return seen
+    })
+    assert.deepEqual(lit, ['to','the','studio','everyone.'])
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await say('today we counted')
+    assert.equal(await page.textContent('.matched'), 'counted')
+    await page.emulateMedia({reducedMotion:'no-preference'})
+  })
+
+  await t.test('reading an earlier line again returns to it', async () => {
+    await load(story)
+    await page.locator('#copy span', {hasText:'Then'}).click()
+    await say('then the market fills')
+    assert.equal(await word(), 'fills')
+    await hear('today we counted twenty')
+    assert.equal(await word(), 'fills')
+    await hear('today we counted twenty five boats')
+    assert.equal(await word(), 'boats')
+    await say('today we counted twenty five boats in the harbor')
+    assert.equal(await word(), 'harbor')
+  })
+
+  await t.test('speech from before a click or command does not count after it', async () => {
+    await load(story)
+    await hear('welcome to the studio everyone')
+    await page.locator('#copy span', {hasText:'Fishermen'}).click()
+    await hear('welcome to the studio everyone fishermen')
+    assert.equal(await word(), 'Fishermen')
+    await say('prompter top')
+    assert.equal(await position(), 0)
+    await say('welcome to')
+    assert.equal(await word(), 'to')
+  })
+
+  await t.test('understands common mishearings of the wake word', async () => {
+    for(const wake of ['prompter','prompters','prompt her','prompt or','prompted','from to']){
+      await load(story)
+      await say('welcome to the studio everyone')
+      await say(wake+' next paragraph')
+      assert.equal(await word(), 'Today', wake)
+    }
+    await say('prompt to remove this sentence')
+    assert.equal(await page.isVisible('#review'), true)
+    await say('prompted cancel')
+    assert.equal(await page.isVisible('#review'), false)
+  })
+
+  await t.test('keeps following when a wake-word mishearing is ordinary speech', async () => {
+    await load('The news prompted a quick reply. They asked what prompted the change of heart.')
+    await quiet()
+    await hear('the news prompted a')
+    await hear('the news prompted a quick reply')
+    assert.equal(await word(), 'reply.')
+    await say('the news prompted a quick reply they asked what prompted')
+    await say('the change of heart')
+    assert.equal(await word(), 'heart.')
+    assert.equal(await noted(), '')
+  })
+
+  await t.test('hears “tele prompter” as a word, not a command', async () => {
+    await load('This teleprompter stops when you stop.')
+    await quiet()
+    await say('this tele prompter stop')
+    assert.equal(await page.evaluate(() => paused), false)
+    assert.equal(await word(), 'stops')
+  })
+
+  await t.test('does not run commands that are being read from the script', async () => {
+    await load('Try saying “Prompter, up” to go back one line. Then say “Prompter, top” to start again.\n\nNow the rest.')
+    await quiet()
+    await hear('try saying prompter')
+    await hear('try saying prompter up')
+    await hear('try saying prompter up to go back one line then say prompter')
+    await say('try saying prompter up to go back one line then say prompter top')
+    assert.equal(await word(), 'top”')
+    await say('to start again')
+    assert.equal(await word(), 'again.')
+    assert.equal(await noted(), '')
+    await say('prompter top')
+    assert.equal(await position(), 0)
+    assert.equal(await noted(), 'Back to start')
+  })
+
+  await t.test('runs a different command while the script shows one', async () => {
+    await load('Try saying “Prompter, up” to go back.\n\nNow the rest.')
+    await hear('try saying prompter')
+    await say('try saying prompter next paragraph')
+    assert.equal(await word(), 'Now')
+  })
+
+  await t.test('resume always works, even next to its own words', async () => {
+    await load('Say “Prompter, resume” to go on.')
+    await say('prompter pause')
+    assert.equal(await page.evaluate(() => paused), true)
+    await say('off script chatter')
+    assert.equal(await position(), 0)
+    await say('prompter resume')
+    assert.equal(await page.evaluate(() => paused), false)
+  })
+
+  await t.test('runs each command once across revisions', async () => {
+    const lines = Array.from({length:12},(_,i)=>'Line number '+(i+1)).join('\n\n')
+    const paragraph = () => page.evaluate(() => paragraphs.findLastIndex(i => i<=pos))
+    await load(lines)
+    await hear('prompter down')
+    assert.equal(await paragraph(), 0)
+    await hear('prompter down two paragraphs prompter')
+    assert.equal(await paragraph(), 2)
+    await hear('prompter down two paragraphs prompter down')
+    await hear('uh prompter down two paragraphs prompter down')
+    await say('uh prompter down two paragraphs prompter down one paragraph')
+    assert.equal(await paragraph(), 3)
+    await load(lines)
+    await hear('prompted down one paragraph prompter')
+    await say('from to prompter down one paragraph')
+    assert.equal(await paragraph(), 1)
+    await say('prompter')
+    await say('next paragraph')
+    assert.equal(await paragraph(), 2)
+  })
+
+  await t.test('edits by voice and keeps wake-like words in dictation', async () => {
+    await load(story)
+    await hear('prompter replace this sentence with the bell prompted')
+    assert.equal(await page.isVisible('#review'), false)
+    await say('prompter replace this sentence with the bell prompted a cheer')
+    assert.equal(await page.textContent('#replacement'), 'The bell prompted a cheer.')
+    await say('prompter confirm')
+    assert.equal(await page.evaluate(() => script.split('\n')[0]), 'The bell prompted a cheer.')
+    await say('the bell prompted a cheer')
+    assert.equal(await word(), 'cheer.')
+    await say('prompter undo')
+    assert.equal(await page.evaluate(() => script), story)
+    await say('prompter remove this sentence prompter confirm')
+    assert.equal(await page.isVisible('#review'), true)
+    await say('prompter cancel')
+    assert.equal(await page.evaluate(() => script), story)
+  })
+
+  await t.test('navigates by line, paragraph and end', async () => {
+    await load(story)
+    await say('prompter bottom')
+    assert.equal(await word(), await page.evaluate(() => nodes[lines.at(-1).i].textContent))
+    await say('prompter back to paragraphs')
+    assert.equal(await word(), 'Today')
+    const line = () => page.evaluate(() => lines.findLastIndex(l => l.i<=pos))
+    const before = await line()
+    await say('prompter go down two lines')
+    assert.equal(await line(), before+2)
+    await say('prompter up')
+    assert.equal(await line(), before+1)
+  })
+  assert.deepEqual(errors, [])
+})

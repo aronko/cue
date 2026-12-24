@@ -42,9 +42,9 @@ async def share(host):
             return conn.respond(403, 'Invalid host')
         if req.path == '/watch' and req.headers.get('Origin') == 'http://' + address:
             return None
-        if req.path not in ('/', '/cue.js'):
+        if req.path not in ('/', '/match.js', '/cue.js'):
             return conn.respond(404, 'Missing')
-        name = 'index.html' if req.path == '/' else 'cue.js'
+        name = 'index.html' if req.path == '/' else req.path[1:]
         response = conn.respond(200, (Path('public') / name).read_text())
         del response.headers['Content-Type']
         response.headers['Content-Type'] = 'text/html; charset=utf-8' if req.path=='/' else 'text/javascript'

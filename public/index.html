@@ -115,6 +115,7 @@ footer button{font-size:13px;padding:0 6px;min-width:34px}
 <p>Try “Prompter, remove this part” for the current sentence, “Prompter, cut the previous paragraph” or “Prompter, replace this sentence with” followed by your new wording. Pause to review. Say “Prompter, confirm” or “Prompter, cancel”. Undo up to 20 voice edits with “Prompter, undo” before reloading or saving a new script.</p>
 <p>Separate paragraphs with a blank line. If there are no blank lines, each new line starts a paragraph.</p>
 <p><b>“Prompter, pause”</b> holds your place while the mic listens for <b>“Prompter, resume.”</b> Tap Stop mic to end listening.</p>
+<p>If you skip ahead or go back and read an earlier line again, Cue finds you after about five words.</p>
 <p>Tap any word to jump there or swipe to move by line. Mirror swaps left and right. Flip vertical (V) swaps top and bottom. Enable both to rotate 180°. Tap the corners icon to hide controls and tap the screen to bring them back.</p>
 <p>Scripts are saved in this browser. Speech recognition runs locally on your Mac. Cue does not save audio.</p>
 <button class="primary" id="close">Got it</button>
@@ -144,5 +145,6 @@ footer button{font-size:13px;padding:0 6px;min-width:34px}
   <p>Keep the prompter open on Sidecar in the same browser profile. Sending starts the new script at the top and keeps the mic setting.</p>
 </section>
 <div id="halo" hidden></div>
+<script src="match.js"></script>
 <script src="cue.js"></script>
 </html>

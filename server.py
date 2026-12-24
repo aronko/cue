@@ -9,7 +9,7 @@ PORT = int(os.environ.get("CUE_PORT", "8769"))
 origin = f'http://127.0.0.1:{PORT}'
 vosk.SetLogLevel(-1)
 model = vosk.Model('vosk-model-small-en-us-0.15')
-files = {'/': 'index.html', '/cue.js': 'cue.js', '/mic.js': 'mic.js'}
+files = {'/': 'index.html', '/match.js': 'match.js', '/cue.js': 'cue.js', '/mic.js': 'mic.js'}
 
 def route(conn, req):
     if req.headers.get('Host') != origin[7:]:
