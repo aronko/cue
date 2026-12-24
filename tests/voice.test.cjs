@@ -202,5 +202,16 @@ test('voice tracking and commands', {timeout:60000}, async t => {
     await say('prompter up')
     assert.equal(await line(), before+1)
   })
+
+  await t.test('shows the length of the draft', async () => {
+    await page.click('#edit')
+    await page.fill('#editor textarea', 'one two three — four')
+    assert.equal(await page.textContent('#length'), '4 words · about 5 sec')
+    await page.fill('#editor textarea', 'word '.repeat(350))
+    assert.equal(await page.textContent('#length'), '350 words · about 2 min 30 sec')
+    await page.click('#clear')
+    assert.equal(await page.textContent('#length'), 'No words yet')
+    await page.click('#cancel')
+  })
   assert.deepEqual(errors, [])
 })

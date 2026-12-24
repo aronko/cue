@@ -8,6 +8,7 @@ Take a breath. When you’re ready, keep reading.
 Try saying “Prompter, up” to go back one line. Then say “Prompter, down” to move forward.
 
 Tap Script to paste your own words.`
+const PACE=140 // words per minute, a comfortable speed for reading to camera
 let script=localStorage.cueScript||demo
 let size=Number(localStorage.cueSize)||Math.round(Math.max(28,Math.min(innerWidth*.055,innerHeight*.10,68)))
 let paragraphs=[],pos=0,units=[],nodes=[],lines=[],paused=false,session=null,timer
@@ -341,6 +342,19 @@ function transcript(text,final){
     newUtterance()
   }
 }
+// A short history of mic levels, oldest on the left.
+const levels=Array(24).fill(0)
+function drawLevel(level){
+  levels.push(level)
+  levels.shift()
+  const wave=$('wave'),ink=wave.getContext('2d'),middle=wave.height/2
+  ink.clearRect(0,0,wave.width,wave.height)
+  ink.fillStyle='#8cf3ca'
+  levels.forEach((value,i)=>{
+    const half=Math.max(1,value*middle)
+    ink.fillRect(i*6,middle-half,4,half*2)
+  })
+}
 // Sidecar disconnects on display sleep. Keep only a visible, listening reader awake.
 async function keepReaderAwake(s){
   if(!s?.mic || s.lockPending || document.hidden || (s.lock && !s.lock.released))return
@@ -364,7 +378,7 @@ function stop(){
   s?.stream?.getTracks().forEach(t=>t.stop())
   clearInterval(s?.watch)
   $('heard').textContent=''
-  $('volume').style.width='0'
+  levels.fill(0)
   s?.ctx.close()
   s?.ws?.close()
   paused=false;carry=''
@@ -387,6 +401,7 @@ async function start(){
     if(session!==s)return
     const ws=s.ws=new WebSocket('ws://'+location.host+'/voice')
     const mic=s.mic=new AudioWorkletNode(s.ctx,'mic')
+    let peak=0,quiet=false
     const label=stream.getAudioTracks()[0].label.replace(/^Default - /,'')
     s.lastSignal=s.lastText=Date.now()
     $('heard').textContent=label+' · Read the white line'
@@ -401,7 +416,9 @@ async function start(){
       for(const x of pcm)sum+=x*x
       const rms=Math.sqrt(sum/pcm.length)/32768
       if(rms>0.001)s.lastSignal=Date.now()
-      $('volume').style.width=Math.min(100,Math.sqrt(rms)*350)+'%'
+      // Draw every other 40 ms chunk so the wave stays calm.
+      peak=Math.max(peak,rms)
+      if(quiet=!quiet){drawLevel(Math.min(1,Math.sqrt(peak)*3.5));peak=0}
       ws.send(e.data)
     }
     ws.onopen=()=>{
@@ -429,9 +446,16 @@ $('stop').onclick=stop
 window.addEventListener('pagehide',stop)
 $('help').onclick=()=>$('guide').showModal()
 $('close').onclick=()=>$('guide').close()
-$('edit').onclick=()=>{area.value=script;$('editor').showModal();area.select()}
+function measure(){
+  const count=Match.units(area.value.match(/\S+/g)||[]).length
+  const seconds=Math.ceil(count/PACE*12)*5
+  const time=[seconds>=60&&Math.floor(seconds/60)+' min',seconds%60&&seconds%60+' sec'].filter(Boolean).join(' ')
+  $('length').textContent=count?count+(count===1?' word':' words')+' · about '+time:'No words yet'
+}
+area.oninput=measure
+$('edit').onclick=()=>{area.value=script;measure();$('editor').showModal();area.select()}
 $('cancel').onclick=()=>$('editor').close()
-$('clear').onclick=()=>{area.value='';area.focus()}
+$('clear').onclick=()=>{area.value='';measure();area.focus()}
 function useScript(value){
   historyStack.length=0
   $('undo').hidden=true
