@@ -1,11 +1,15 @@
 const $=id=>document.getElementById(id)
 const copy=$('copy'),stage=$('stage'),main=document.querySelector('main'),area=document.querySelector('#editor textarea')
 const demo=`Welcome to your first take.
-Read this sentence at your own pace. The words will move with you.
+Read at your own pace. The words will move with you.
 
-Take a breath. When you’re ready, keep reading.
+Take a breath. When you pause, the words wait for you.
 
-Try saying “Prompter, up” to go back one line. Then say “Prompter, down” to move forward.
+Try reading this sentence a little faster. Now slow down again.
+
+To start over, say “Prompter” followed by the word “top.”
+
+Pause here, then try it.
 
 Tap Script to paste your own words.`
 const PACE=140 // words per minute, a comfortable speed for reading to camera

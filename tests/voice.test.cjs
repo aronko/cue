@@ -15,6 +15,21 @@ test('voice tracking and commands', {timeout:60000}, async t => {
   const story = 'Welcome to the studio everyone.\n\nToday we counted 25 boats in the harbor before sunrise.\n\n'+
     'Fishermen check weathered nets along the old stone pier.\n\nThen the market fills with bread and oranges.'
 
+  await t.test('reading the demo leaves the top command available to try', async () => {
+    await quiet()
+    await say('welcome to your first take read at your own pace the words will move with you')
+    await say('take a breath when you pause the words wait for you')
+    await say('try reading this sentence a little faster now slow down again')
+    await say('to start over say prompter followed by the word top')
+    assert.equal(await word(), '“top.”')
+    assert.equal(await noted(), '')
+    await say('pause here then try it')
+    assert.equal(await word(), 'it.')
+    await say('prompter top')
+    assert.equal(await position(), 0)
+    assert.equal(await noted(), 'Back to start')
+  })
+
   await t.test('follows partial results as they grow and change', async () => {
     await load(story)
     await hear('welcome')
