@@ -17,7 +17,7 @@ npm test
 .venv/bin/python -m unittest discover -s tests
 ```
 
-`tests/match.test.cjs` checks speech matching without a browser. The other browser tests use isolated profiles on ports 28769 to 28774 and pass sample transcripts to Cue. The display test pairs a second page over loopback port 8770. The Python wireless tests use loopback port 28771. None require live audio or Wi-Fi. The optional screenshot script `node tests/preview.cjs` expects a running engine with `CUE_PORT=28770` and uses a simulated microphone.
+`tests/match.test.cjs` checks speech matching without a browser. The other browser tests use isolated profiles on ports 28769 to 28775 and pass sample transcripts to Cue. The display test pairs a second page over loopback port 8770. The Python wireless tests use loopback port 28771. None require live audio or Wi-Fi. The optional screenshot script `node tests/preview.cjs` expects a running engine with `CUE_PORT=28770` and uses a simulated microphone.
 
 For changes affecting the mic or iPad, test a real read, a pause, “Prompter, top”, reading an earlier line again, a previewed edit, cancellation, iPad remote control on and off, and stopping wireless sharing. Include the device and macOS version in your pull request.
 
