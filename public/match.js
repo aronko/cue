@@ -211,6 +211,92 @@ function agree(script,start,spoken){
   }
   return n
 }
-return {RECENT,hear,units,align,agree}
+
+// Riffs: words the reader added or swapped in before returning to the script.
+const RIFF=4 // fewer new words than this is a stumble or a recognition error
+const AHEAD=160 // script words searched for the place where the reader returned
+// Pair up heard words with the script from `start` on. Starting a run of matches has a cost,
+// so a stray “the” inside a riff does not count as reading.
+function pair(script,start,heard){
+  const rows=Math.min(script.length-start,AHEAD),cols=heard.length
+  const run=[],rest=[]
+  for(let i=0;i<=rows;i++){
+    run.push(Array(cols+1).fill(null))
+    rest.push(Array(cols+1).fill(null))
+    for(let k=0;k<=cols;k++){
+      let best=i||k?null:{score:0}
+      const consider=(cell,cost)=>{if(cell&&(!best||cell.score-cost>best.score))best={...cell,score:cell.score-cost}}
+      if(k)consider(rest[i][k-1],0)
+      if(i)consider(rest[i-1][k],.02)
+      if(i&&k){
+        for(const step of steps(script,start+i-1,heard,k-1,false)){
+          const a=i-step.words,b=k-step.heard
+          if(a<0||b<0)continue
+          for(const [from,bonus] of [[run[a][b],.5],[rest[a][b],-1]]){
+            if(!from)continue
+            const score=from.score+step.value+bonus
+            if(!run[i][k]||score>run[i][k].score)run[i][k]={score,last:{unit:start+a,words:step.words,at:b,heard:step.heard,value:step.value,prior:from.last}}
+          }
+        }
+        consider(run[i][k],0)
+      }
+      rest[i][k]=best
+    }
+  }
+  let end=null
+  for(let i=0;i<=rows;i++)if(!end||rest[i][cols].score>end.score)end=rest[i][cols]
+  const matches=[]
+  for(let m=end.last;m;m=m.prior)matches.unshift(m)
+  return matches
+}
+// Longest run of heard words, in order, that also appear in a stretch of script.
+function shared(heard,words){
+  let row=Array(words.length+1).fill(0)
+  for(const word of heard){
+    const next=[0]
+    words.forEach((other,j)=>next.push(similar(word,other)>=.7?row[j]+1:Math.max(row[j+1],next[j])))
+    row=next
+  }
+  return row.at(-1)
+}
+const alike=(a,b)=>1-distance(a,b)/Math.max(a.length,b.length)
+const loosely=(a,b)=>alike(a,b)>=.4
+const spokenForm=(script,from,to)=>script.slice(Math.max(0,from),to).flatMap(unit=>unit.forms[0])
+// Find finished riffs. `from` and `to` bound the script units passed over, `start` and `end` the new words.
+// `unit` and `heard` say how far both sides are settled. A riff without a return stays open.
+function riffs(script,start,heard){
+  const passages=[]
+  for(const m of pair(script,start,heard)){
+    const open=passages.at(-1)
+    if(open&&m.unit-open.to<=2&&m.at-open.end<=2){
+      open.to=m.unit+m.words;open.end=m.at+m.heard;open.words+=m.words;open.value+=m.value
+    }else passages.push({from:m.unit,to:m.unit+m.words,start:m.at,end:m.at+m.heard,words:m.words,value:m.value})
+  }
+  const found=[]
+  let unit=start,at=0
+  for(const p of passages){
+    const next=p.start<=1&&p.from<=start+1&&(p.words>=2||p.value>=1)
+    if(!next&&!(p.words>=3&&p.value>=2.5))continue
+    let from=unit,to=p.from,first=at,last=p.start
+    // A word or two passed over was more likely misheard than replaced. Keep it and drop its echo.
+    if(to-from<=2){
+      const missed=spokenForm(script,from,to)
+      if(missed.length&&last>first&&loosely(heard[last-1],missed.at(-1)))last--
+      else if(missed.length&&last>first&&loosely(heard[first],missed[0])){first++;from++}
+      to=from
+    }
+    const words=heard.slice(first,last),fresh=words.filter(word=>!FILLERS.has(word))
+    const passed=spokenForm(script,unit,p.from)
+    // Rereading a line, or reading one the recognizer garbled, is not a riff.
+    const telling=fresh.filter(word=>!COMMON.has(word)),subject=telling.length>1?telling:fresh
+    const reread=shared(subject,spokenForm(script,unit-60,p.from))>=subject.length*.5
+    const garbled=passed.length&&alike(words.join(''),passed.join(''))>=.55
+    if(fresh.length>=RIFF&&!reread&&!garbled)found.push({from,to,start:first,end:last})
+    unit=p.to
+    at=p.end
+  }
+  return {found,unit,heard:at}
+}
+return {RECENT,hear,units,align,agree,riffs}
 })()
 if(typeof module!=='undefined')module.exports=Match

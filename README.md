@@ -53,9 +53,18 @@ Start each command with “Prompter” and pause afterward.
 - “Prompter, let's remove this part.” Cue previews the current sentence.
 - “Prompter, replace this sentence with today we're trying something new.”
 
-Say “Prompter, confirm” or “Prompter, cancel” after reviewing the preview. “Prompter, undo” restores up to 20 voice edits, one at a time. Reloading or saving from Script clears undo history.
+Say “Prompter, confirm” or “Prompter, cancel” after reviewing the preview. “Prompter, undo” restores up to 100 edits, one at a time. Reloading or saving from Script clears undo history.
 
 Cue also accepts common mishearings such as “prompt her” and “prompted” when a complete command follows. If your script itself contains “Prompter, top”, Cue reads along instead of running the command. To run it there, use the buttons or word it differently.
+
+## Riffing
+
+Turn on **Riff** and Cue writes your ad-libs into the script. Say something new, then carry on reading. At your next pause after returning to the script, Cue adds your words there. If you passed over part of the script, they replace it. Undo each riff with **Undo** or “Prompter, undo”.
+
+- A riff needs at least four new words, and Cue has to hear you return to the script. Talk after the last line is ignored, and so is anything over 600 words.
+- Repeating a line or stumbling over one does not change the script.
+- The text is what the recognizer heard, with a capital and a period where they fit. Check it in **Script** afterward.
+- Riffs are saved at once and replace the stored script. Keep a copy of the original, since reloading clears the undo history.
 
 ## Local data
 

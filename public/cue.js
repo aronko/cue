@@ -24,7 +24,7 @@ function note(msg){
   clearTimeout(timer)
   timer=setTimeout(()=>$('note').hidden=true,3500)
 }
-function render(){
+function render(place=0){
   copy.replaceChildren()
   nodes=[]; paragraphs=[]; let boundary=true
   for(const [i,paragraph] of script.split(/\n/).entries()){
@@ -41,7 +41,8 @@ function render(){
     }
   }
   units=Match.units(nodes.map(node=>node.textContent))
-  pos=0
+  pos=place
+  matching=false
   forget()
   layout()
 }
@@ -87,6 +88,7 @@ function paint(){
 // Move by hand or by command. Speech from before the move no longer counts.
 function seek(i){
   pos=i
+  matching=false
   forget()
   show()
 }
@@ -144,9 +146,16 @@ function parseCommand(raw){
 }
 // Speech since the last move. `spoken` holds the current utterance and `context` the words before it.
 let spoken=[],context=[],fresh=0,longest=0
+// For riffs, keep the finished words since the last settled place, spelled as they were recognized.
+let spelled=[],trail=[],anchor=0,mark=0,rambling=false
+const LONGEST=600 // words in a riff. Anything longer is conversation.
 function forget(){
   context=[]
-  fresh=spoken.length
+  fresh=mark=spoken.length
+  trail=[]
+  rambling=false
+  // The current word has been read if speech led here, but not after a click or a command.
+  anchor=units.length?unit()+(matching?1:0):0
 }
 function unit(){
   const i=units.findIndex(u=>u.node>=pos)
@@ -159,24 +168,32 @@ function follow(k,latest,final){
   const heard=[...context,...spoken.slice(fresh,k+1)].slice(-Match.RECENT)
   const target=Match.align(units,unit(),heard,{unfinished:latest&&!final,back:latest&&spoken.length>longest})
   if(target<0)return false
+  if(target<unit()){
+    // Reading an earlier line again starts a new take from there.
+    trail=[]
+    rambling=false
+    anchor=target+1
+    mark=k+1
+  }
   pos=units[target].node
   return true
 }
 let pending=null
 const historyStack=[]
 const review=$('review')
+function sentences(){
+  const starts=[0],boundaries=new Set(paragraphs)
+  for(let i=1;i<nodes.length;i++){
+    const last=nodes[i-1].textContent
+    if(boundaries.has(i)||(/[.!?…]["'”’)\]]*$/.test(last)&&!/^(Mr|Ms|Mrs|Dr|Prof|e\.g|i\.e)\.$/i.test(last)))starts.push(i)
+  }
+  return starts
+}
 function editRange(which,unit){
   let starts
   if(unit==='paragraph')starts=paragraphs
   else if(unit==='line')starts=lines.map(l=>l.i)
-  else{
-    starts=[0]
-    const boundaries=new Set(paragraphs)
-    for(let i=1;i<nodes.length;i++){
-      const last=nodes[i-1].textContent
-      if(boundaries.has(i)||(/[.!?…]["'”’)\]]*$/.test(last)&&!/^(Mr|Ms|Mrs|Dr|Prof|e\.g|i\.e)\.$/i.test(last)))starts.push(i)
-    }
-  }
+  else starts=sentences()
   const index=starts.findLastIndex(i=>i<=pos)+(which==='next'?1:['previous','last'].includes(which)?-1:0)
   if(index<0||index>=starts.length)return null
   return [starts[index],starts[index+1]??nodes.length]
@@ -229,24 +246,112 @@ function dismiss(){
 function restore(state){
   localStorage.cueScript=state.script
   script=state.script
-  render()
-  pos=state.pos
-  show()
+  render(state.pos)
+}
+function remember(state){
+  historyStack.push(state)
+  if(historyStack.length>100)historyStack.shift()
+  $('undo').hidden=false
 }
 function applyEdit(){
   if(!pending)return
-  historyStack.push({script,pos})
-  if(historyStack.length>20)historyStack.shift()
+  remember({script,pos})
   restore(pending)
   dismiss()
-  $('undo').hidden=false
   note('Saved · Say “Prompter, undo” to restore')
 }
 function undoEdit(){
   if(!historyStack.length)return note('No voice edits to undo')
-  restore(historyStack.pop())
+  const state=historyStack.pop()
+  if(state.riff)rewrite(state.script,state.riff.first,state.riff.added,state.riff.removed)
+  else restore(state)
   $('undo').hidden=!historyStack.length
-  note('Edit undone')
+  note(state.riff?'Riff undone':'Edit undone')
+}
+// Change the script around the reader without moving them off the word they are on.
+function rewrite(next,first,removed,added){
+  const place=pos<first?pos:pos<first+removed?Math.max(0,first+added-1):pos-removed+added
+  const read=matching
+  localStorage.cueScript=script=next
+  still(()=>{
+    render(place)
+    matching=read
+    forget()
+    show(read)
+  })
+}
+// Text added above the reader should not make the page slide.
+function still(change){
+  copy.style.transition='none'
+  change()
+  copy.offsetHeight
+  copy.style.transition=''
+}
+let riffing=localStorage.cueRiff==='true'
+// Recognized speech has no punctuation or capitals, so borrow them from the place it lands.
+function phrase(words,opens,closes){
+  const kept=words.filter((word,i)=>word&&!/^(um|uh|uhm|er|erm|hm|hmm|mm)$/.test(word)&&word!==words[i-1])
+  let text=kept.join(' ').replace(/\bi\b/g,'I')
+  if(opens)text=text[0].toUpperCase()+text.slice(1)
+  return text+closes
+}
+function applyRiff({from,to,words}){
+  const starts=sentences()
+  const after=(list,i)=>list.find(start=>start>i)??nodes.length
+  let first=from?units[from-1].node+1:0,end=first
+  if(to>from){
+    // Replace what was passed over, but only as much as the riff could stand in for.
+    const most=words.length*2+4
+    first=units[from].node
+    end=Math.min(units[to-1].node+1,after(paragraphs,first))
+    if(end-first>most)end=Math.min(end,after(starts,first))
+    if(end-first>most)first=end=after(starts,first)
+  }
+  const tokens=Array.from(script.matchAll(/\S+/g))
+  const closing=end===nodes.length||starts.includes(end)
+  const mark=end>first?tokens[end-1][0].match(/[.?!…,;:](?=["'”’)\]]*$)/)?.[0]:''
+  const text=phrase(words,starts.includes(first)||first===nodes.length,mark||(closing?'.':''))
+  const added=text.split(' ').length
+  let next
+  if(end>first)next=script.slice(0,tokens[first].index)+text+script.slice(tokens[end-1].index+tokens[end-1][0].length)
+  else if(first){
+    const cut=tokens[first-1].index+tokens[first-1][0].length
+    next=script.slice(0,cut)+' '+text+script.slice(cut)
+  }else next=script.slice(0,tokens[0].index)+text+' '+script.slice(tokens[0].index)
+  remember({script,pos,riff:{first,removed:end-first,added}})
+  rewrite(next,first,end-first,added)
+  return text
+}
+// Run after each pause in speech. A riff goes in once the reader is back on the script.
+function saveRiffs(){
+  if(trail.length>LONGEST){
+    // Keep just enough to notice the return.
+    trail=trail.slice(-100)
+    rambling=true
+  }
+  const {found,unit:settled,heard}=Match.riffs(units,anchor,trail.map(({word})=>word))
+  if(rambling&&heard){
+    if(found[0]?.from===anchor)found.shift()
+    rambling=false
+  }
+  const left=trail.slice(heard),tail=units.length-settled,said=trail
+  let text=''
+  // Work backward so that earlier places keep their numbers.
+  for(const {from,to,start,end} of found.reverse())text=applyRiff({from,to,words:said.slice(start,end).map(({raw})=>raw)})
+  trail=left
+  anchor=units.length-tail
+  if(found.length)note('Riff saved · '+(text.length>42?text.slice(0,40)+'…':text))
+}
+$('riff').ariaPressed=String(riffing)
+$('riff').onclick=()=>{
+  riffing=!riffing
+  $('riff').ariaPressed=String(riffing)
+  localStorage.cueRiff=riffing
+  trail=[]
+  rambling=false
+  mark=spoken.length
+  anchor=unit()+(matching?1:0)
+  note(riffing?'Riffs will change your script':'Script stays as written')
 }
 $('apply').onclick=applyEdit
 $('keep').onclick=dismiss
@@ -281,7 +386,7 @@ const WAKE=/\b(prompter|prompters|prompt her|prompt or|prompted|from to|prompt t
 let previous='',executed=0,fired=-2,carry='',expires=0,began=0
 function newUtterance(){
   previous='';executed=0;fired=-2
-  spoken=[];fresh=0;longest=0
+  spoken=[];spelled=[];fresh=mark=0;longest=0
 }
 // Find “Prompter, up” in the script around the reading position. Reading it aloud is not a command.
 function quoted(wake,raw,from){
@@ -304,9 +409,10 @@ function transcript(text,final){
   const parts=full.replace(/\btele prompter/g,'teleprompter').split(WAKE)
   const prior=spoken,commands=[]
   let same=true,moved=false,from=began
-  spoken=[]
+  spoken=[];spelled=[]
   const read=phrase=>{
     const words=Match.hear(phrase)
+    for(const raw of phrase.split(/\s+/))Match.hear(raw).forEach((_,i)=>spelled.push(i?'':raw))
     words.forEach((word,i)=>{
       const k=spoken.push(word)-1
       if(same&&word===prior[k])return
@@ -350,7 +456,12 @@ function transcript(text,final){
   if(final){
     carry=parts.length>1&&!parts.at(-1).trim()?parts.at(-2):''
     expires=Date.now()+3000
-    context=[...context,...spoken.slice(fresh)].slice(-Match.RECENT)
+    const recent=[...context,...spoken.slice(fresh)].slice(-Match.RECENT)
+    if(riffing&&!pending&&!paused){
+      for(let k=mark;k<spoken.length;k++)trail.push({word:spoken[k],raw:spelled[k]})
+      if(trail.length)saveRiffs()
+    }
+    context=recent
     newUtterance()
   }
 }
@@ -738,7 +849,7 @@ function displayOnly(){
     if(script!==data.script||!nodes.length){
       script=data.script
       size=scaled
-      render()
+      still(()=>render(data.pos))
     }else if(size!==scaled){size=scaled;layout()}
     pos=data.pos
     show(data.matched)
